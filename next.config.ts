@@ -5,6 +5,10 @@ const nextConfig: NextConfig = {
   // need the TypeScript source tree or a local npm install.
   output: 'standalone',
   outputFileTracingRoot: __dirname,
+  outputFileTracingExcludes: {
+    // The public model catalog is already inlined by webpack; do not copy a src tree into the runtime.
+    '/*': ['.runtime/**/*', '.venv/**/*', 'src/lib/local-image-models.json'],
+  },
   productionBrowserSourceMaps: false,
   devIndicators: {
     position: 'bottom-right',

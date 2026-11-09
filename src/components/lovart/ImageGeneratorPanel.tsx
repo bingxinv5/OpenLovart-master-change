@@ -1,5 +1,6 @@
 "use client";
 
+import { isGeekNowImage26Model, supportsGeekNowImage26, resolveGeekNowImagePreset, resolveGeekNowImageQuality, normalizeImageOutputSettings, type ImageOutputSettings } from '@/lib/geeknow-image';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { debugLog } from '@/lib/debug-log';
@@ -51,7 +52,9 @@ import {
 } from './generator-mention-view-model';
 import { runImageGenerationFlow } from './image-generation-flow';
 import { requestImageGeneration } from '@/lib/ai-client';
-import { getApiSettings, subscribeApiSettingsChange } from '@/lib/api-settings';
+import { getApiSettings, saveApiSettings, subscribeApiSettingsChange } from '@/lib/api-settings';
+import { isLocalImageProvider, type AiProviderId } from '@/lib/ai-providers';
+import { getLocalImageModel, LOCAL_IMAGE_PROVIDER_ID } from '@/lib/local-image-models';
 import { isDataUrl } from '@/lib/data-url';
 import { isImageRef, getImageDataUrl } from '@/lib/editor-kernel';
 import {
@@ -62,9 +65,10 @@ import {
 } from '@/lib/image-generation-models';
 import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
 import { compressReferenceImageDataUrl } from '@/lib/reference-image-processing';
-import { useImageGenerationDefaults } from '@/lib/generation-defaults';
+import { getImageGenerationDefaults, useImageGenerationDefaults } from '@/lib/generation-defaults';
 import {
     GROK_IMAGE_ASPECT_RATIOS,
+    getCanvasImageModelMenuOptions,
     getImageModelOptionsForProvider,
     isImageModel,
     resolveImageGeneratorFallbackSize,
@@ -86,6 +90,7 @@ import {
     type CanvasVisualViewport,
 } from './floating-panel-position';
 import { useCanvasFloatingPanelFollower } from './use-canvas-floating-panel-follower';
+import { useCanvasPopoverBounds } from './use-canvas-popover-bounds';
 import { buildGeneratorAspectRatioPatch, resolveGeneratorAspectRatioBounds } from './generator-aspect-ratio-layout';
 import type { PromptMentionEditorContext, PromptMentionEditorHandle } from './GeneratorPromptMentionEditor';
 
@@ -120,7 +125,7 @@ interface ImageGeneratorPanelProps {
     style?: React.CSSProperties;
     canvasElements?: GeneratorCanvasElement[];
     onElementChange?: (id: string, attrs: Record<string, unknown>) => void;
-    onSubmittingChange?: (id: string, isSubmitting: boolean, liveParams?: { prompt?: string; model?: string; aspectRatio?: string; imageSize?: string; quality?: string; generateCount?: number; resolution?: string }, completion?: { outcome: 'succeeded' | 'failed' | 'interrupted' }) => void;
+    onSubmittingChange?: (id: string, isSubmitting: boolean, liveParams?: { prompt?: string; model?: string; aspectRatio?: string; imageSize?: string; quality?: string; generateCount?: number; resolution?: string; outputFormat?: ImageOutputSettings['outputFormat']; frameCount?: number; frameDurationMs?: number }, completion?: { outcome: 'succeeded' | 'failed' | 'interrupted' }) => void;
     onAddElement?: (element: { id: string; type: string; x: number; y: number; width: number; height: number; content?: string; generatingTaskId?: string; generatingTaskType?: string; generatingProgress?: number; savedPrompt?: string; selectedModel?: string; selectedAspectRatio?: string; selectedImageSize?: string; selectedImageQuality?: string; selectedGenerateCount?: number; generationResultIndex?: number; savedReferenceImages?: string; sourceGenerationTaskId?: string; sourceGenerationTaskType?: 'image' | 'video' }) => void;
     onRequestCanvasSelect?: () => void;
     projectReferenceImages?: ProjectReferenceImageItem[];
@@ -143,7 +148,16 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     const [aspectRatio, setAspectRatio] = useState<AspectRatio>((currentElement?.selectedAspectRatio as AspectRatio) || imageDefaults.aspectRatio);
     const [generateCount, setGenerateCount] = useState<GenerateCount>((currentElement?.selectedGenerateCount as GenerateCount) || imageDefaults.generateCount);
     const [imageSize, setImageSize] = useState<ImageSize>((currentElement?.selectedImageSize as ImageSize) || imageDefaults.imageSize);
-    const [quality, setQuality] = useState<ImageQuality>(resolveOpenAiGptImageQuality(currentElement?.selectedImageQuality || imageDefaults.quality));
+    const [quality, setQuality] = useState<ImageQuality>(isGeekNowImage26Model(model) ? resolveGeekNowImageQuality(currentElement?.selectedImageQuality || imageDefaults.quality) : resolveOpenAiGptImageQuality(currentElement?.selectedImageQuality || imageDefaults.quality));
+
+    const [outputSettings, setOutputSettings] = useState(() => normalizeImageOutputSettings({
+        outputFormat: currentElement?.selectedOutputFormat ?? imageDefaults.outputFormat,
+        frameCount: currentElement?.selectedFrameCount ?? imageDefaults.frameCount,
+        frameDurationMs: currentElement?.selectedFrameDurationMs ?? imageDefaults.frameDurationMs,
+    }));
+    const supportsOutputFormats = supportsGeekNowImage26(apiProviderId, model);
+    const isGifOutput = supportsOutputFormats && outputSettings.outputFormat === 'gif';
+    const effectiveGenerateCount = isGifOutput ? 1 : generateCount;
 
     // Read generation status from element (polling is done by parent)
     const isGeneratingFromElement = !!currentElement?.generatingTaskId;
@@ -181,6 +195,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         isGeneratingTask: isGeneratingFromElement,
         progress,
         error: errorFromElement || errorMsg,
+        indeterminate: supportsOutputFormats,
     });
 
     // Dropdown states
@@ -206,8 +221,10 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     });
     const promptDraftRef = useRef(prompt);
     const persistedPromptRef = useRef(currentElement?.savedPrompt || '');
+    const dismissedMentionQueryRef = useRef<string | null>(null);
     const hasPromptContentRef = useRef(prompt.trim().length > 0);
     const previousImageDefaultsRef = useRef(imageDefaults);
+    const pendingMenuModelRef = useRef<ImageModel | null>(null);
     const legacyReferenceMigratedRef = useRef(false);
     const isPromptComposingRef = useRef(false);
     const dismissedCanvasReferenceSourceIdsRef = useRef<Set<string>>(new Set());
@@ -296,11 +313,22 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 closeAllMenus();
             }
         };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
+        document.addEventListener('mousedown', handleClickOutside, true);
+        return () => document.removeEventListener('mousedown', handleClickOutside, true);
     }, [closeAllMenus]);
 
     const models = useMemo(() => getImageModelOptionsForProvider(apiProviderId), [apiProviderId]);
+    const modelMenuOptions = useMemo(() => getCanvasImageModelMenuOptions(apiProviderId), [apiProviderId]);
+
+    const selectModelAndProvider = (nextProviderId: AiProviderId, nextModel: ImageModel) => {
+        if (nextProviderId !== apiProviderId) {
+            pendingMenuModelRef.current = nextModel;
+            setApiProviderId(nextProviderId);
+            saveApiSettings({ featureProviders: { image: nextProviderId } });
+        }
+        setModel(nextModel);
+        setShowModelMenu(false);
+    };
 
     useEffect(() => {
         if (!models.includes(model)) {
@@ -331,10 +359,14 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     const fallbackStandardImageSize = isStandardImageSize(imageDefaults.imageSize) ? imageDefaults.imageSize : '4K';
 
     useEffect(() => {
-        if (!availableAspectRatios.includes(aspectRatio)) {
+        const nextAspectRatio = supportsOutputFormats
+            ? resolveGeekNowImagePreset(imageSize, aspectRatio).aspectRatio : aspectRatio;
+        if (!availableAspectRatios.includes(nextAspectRatio)) {
             setAspectRatio(availableAspectRatios[0] || '1:1');
+        } else if (nextAspectRatio !== aspectRatio) {
+            setAspectRatio(nextAspectRatio);
         }
-    }, [aspectRatio, availableAspectRatios]);
+    }, [aspectRatio, availableAspectRatios, imageSize, supportsOutputFormats]);
 
     useEffect(() => {
         if (!availableImageSizes.includes(imageSize)) {
@@ -388,7 +420,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     }, [apiProviderId, aspectRatio, imageSize, isGrokImageModel, isOpenAiGptImageModel]);
 
     useEffect(() => {
-        if (apiProviderId === 'magicapi') {
+        if (apiProviderId === 'magicapi' || isLocalImageProvider(apiProviderId)) {
             return;
         }
 
@@ -396,6 +428,10 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
             setImageSize(isGrokImageModel && fallbackStandardImageSize === '4K' ? '2K' : fallbackStandardImageSize);
         }
     }, [apiProviderId, fallbackStandardImageSize, imageSize, isGrokImageModel, isOpenAiGptImageModel]);
+
+    useEffect(() => {
+        if (isLocalImageProvider(apiProviderId) && generateCount !== 1) setGenerateCount(1);
+    }, [apiProviderId, generateCount]);
 
     useEffect(() => {
         if (apiProviderId === 'magicapi') {
@@ -483,6 +519,12 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     }, [connectorReferenceImages, mergeReferenceImages]);
 
     const syncPromptMentionQuery = useCallback((nextPrompt: string, caretIndex: number) => {
+        const queryKey = `${caretIndex}\u0000${nextPrompt}`;
+        if (dismissedMentionQueryRef.current === queryKey) {
+            setMentionQueryIfChanged(null);
+            return;
+        }
+        dismissedMentionQueryRef.current = null;
         setMentionQueryIfChanged(resolveTextareaMentionQuery(nextPrompt, caretIndex, '@', { requireWhitespacePrefix: false, ignoredTokens: promptReferenceTokens }));
     }, [promptReferenceTokens, setMentionQueryIfChanged]);
 
@@ -496,10 +538,12 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     const handleImageSizeChange = useCallback((nextImageSize: ImageSize) => {
         setImageSize(nextImageSize);
 
-        if (isOpenAiGptImageModel) {
+        if (supportsOutputFormats) {
+            setAspectRatio(resolveGeekNowImagePreset(nextImageSize, aspectRatio).aspectRatio);
+        } else if (isOpenAiGptImageModel) {
             setAspectRatio(resolveOpenAiGptImageAspectRatio(nextImageSize, aspectRatio) as AspectRatio);
         }
-    }, [aspectRatio, isOpenAiGptImageModel]);
+    }, [aspectRatio, isOpenAiGptImageModel, supportsOutputFormats]);
 
     const flushPromptToElement = useCallback((nextPrompt?: string) => {
         const promptToPersist = nextPrompt ?? promptDraftRef.current;
@@ -607,6 +651,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         generateCount,
         imageSize,
         quality,
+        outputSettings: supportsOutputFormats ? outputSettings : undefined,
         referenceImages,
         onElementChange,
     });
@@ -667,7 +712,9 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
             return;
         }
 
-        if (!currentElement?.selectedModel) {
+        const menuModel = pendingMenuModelRef.current;
+        pendingMenuModelRef.current = null;
+        if (!currentElement?.selectedModel && !menuModel) {
             setModel(imageDefaults.model);
         }
         if (!currentElement?.selectedAspectRatio) {
@@ -777,15 +824,14 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
 
             if (e.key === 'Escape') {
                 e.preventDefault();
+                dismissedMentionQueryRef.current = `${liveSelection.start}\u0000${livePrompt}`;
                 setMentionQueryIfChanged(null);
                 return;
             }
 
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && liveMentionSuggestions.length > 0) {
                 e.preventDefault();
-                if (liveMentionSuggestions.length > 0) {
-                    handleInsertPromptReferenceToken(liveMentionSuggestions[Math.max(0, Math.min(mentionActiveIndex, liveMentionSuggestions.length - 1))]);
-                }
+                handleInsertPromptReferenceToken(liveMentionSuggestions[Math.max(0, Math.min(mentionActiveIndex, liveMentionSuggestions.length - 1))]);
                 return;
             }
         }
@@ -797,6 +843,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         setAspectRatio(item.aspectRatio);
         setImageSize(item.imageSize);
         setQuality(item.quality);
+        setOutputSettings(normalizeImageOutputSettings(item));
         setGenerateCount(item.generateCount);
         setReferenceImages(item.referenceImages);
         setMentionQueryIfChanged(null);
@@ -902,7 +949,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         }
 
         setIsSubmitting(true);
-        onSubmittingChange?.(elementId, true, { prompt: materializedPrompt, model, aspectRatio, imageSize, quality, generateCount });
+        onSubmittingChange?.(elementId, true, { prompt: materializedPrompt, model, aspectRatio, imageSize, quality, generateCount: effectiveGenerateCount, ...(supportsOutputFormats ? outputSettings : {}) });
         setErrorMsg(null);
         let submissionAccepted = false;
         let submissionOutcome: 'succeeded' | 'failed' | 'interrupted' = 'failed';
@@ -926,6 +973,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 quality,
                 generateCount,
                 referenceImages: referenceImageDataList,
+                ...(supportsOutputFormats ? outputSettings : {}),
             });
             setRecentHistory(nextHistory);
 
@@ -950,6 +998,10 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 selectedAspectRatio: aspectRatio,
                 selectedImageSize: imageSize,
                 selectedImageQuality: quality,
+                selectedOutputFormat: supportsOutputFormats ? outputSettings.outputFormat : undefined,
+                selectedFrameCount: outputSettings.frameCount,
+                selectedFrameDurationMs: outputSettings.frameDurationMs,
+                mediaWarning: undefined,
                 selectedGenerateCount: generateCount,
                 savedReferenceImages: referenceImageDataList.length > 0 ? JSON.stringify(referenceImageDataList) : undefined,
             };
@@ -963,6 +1015,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                     quality,
                     generateCount,
                     referenceImages: referenceImageDataList.length > 0 ? referenceImageDataList : undefined,
+                    ...(supportsOutputFormats ? outputSettings : {}),
                     preferDirect: true,
                     forceAsync: true,
                 });
@@ -1030,7 +1083,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 return;
             }
 
-            const requests = Array.from({ length: generateCount }, async () => {
+            const requests = Array.from({ length: effectiveGenerateCount }, async () => {
                 return await runImageGenerationFlow({
                     prompt: materializedPrompt,
                     model,
@@ -1038,6 +1091,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                     imageSize,
                     quality,
                     referenceImages: referenceImageDataList.length > 0 ? referenceImageDataList : undefined,
+                    ...(supportsOutputFormats ? outputSettings : {}),
                     preferDirect: true,
                     forceAsync: true,
                 });
@@ -1098,11 +1152,11 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 }
             }
 
-            if (errorCount === generateCount) {
+            if (errorCount === effectiveGenerateCount) {
                 const firstErr = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
                 throw firstErr.reason instanceof Error ? firstErr.reason : new Error('全部生成失败');
             } else if (errorCount > 0) {
-                setErrorMsg(`${generateCount - errorCount}/${generateCount} 张生成成功，${errorCount} 张失败`);
+                setErrorMsg(`${effectiveGenerateCount - errorCount}/${effectiveGenerateCount} 张生成成功，${errorCount} 张失败`);
             }
 
             submissionOutcome = 'succeeded';
@@ -1157,6 +1211,9 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         enabled: !showExpandedPromptEditor,
         panelScale,
         fallbackPanelWidth: 620,
+        aboveGap: 64,
+        marginLeft: 80,
+        marginTop: 64,
     });
     const panelPositionClassName = useMemo(() => buildFloatingPanelPositionClassName('image-generator-panel-position', elementId), [elementId]);
     const panelPositionCss = useMemo(() => showExpandedPromptEditor
@@ -1170,12 +1227,19 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
 `
         : buildFloatingPanelPositionCss(panelPositionClassName, style), [panelPositionClassName, showExpandedPromptEditor, style]);
 
+    // Transforms isolate child menus, so raise the whole panel while an overlay is open.
+    const hasOpenOverlay = showModelMenu || showAspectRatioMenu || showResourceLibrary
+        || showSettingsPanel || showRecoveryPanel || showAddImageMenu || !!mentionQuery;
+    const panelLayerClassName = showExpandedPromptEditor ? 'z-[220]' : hasOpenOverlay ? 'z-[210]' : 'z-[130]';
+    useCanvasPopoverBounds(panelRef, hasOpenOverlay && !showExpandedPromptEditor);
+
     return (
         <>
         <style>{panelPositionCss}</style>
         <div
-            className={`${panelPositionClassName} canvas-theme-panel-elevated ${showExpandedPromptEditor ? 'generator-panel-expanded fixed z-[220] !w-[calc(100vw-24px)] max-w-[940px] !max-h-[calc(100vh-24px)] overflow-y-auto rounded-[22px]' : 'absolute z-[130] w-[620px] rounded-[20px]'}`}
+            className={`${panelPositionClassName} canvas-theme-panel-elevated ${panelLayerClassName} ${showExpandedPromptEditor ? 'generator-panel-expanded fixed !w-[calc(100vw-24px)] max-w-[940px] !max-h-[calc(100vh-24px)] overflow-y-auto rounded-[22px]' : 'absolute w-[620px] rounded-[20px]'}`}
             data-testid="image-generator-panel"
+            data-overlay-open={hasOpenOverlay ? 'true' : 'false'}
             ref={panelRef}
             onKeyDown={(e) => {
                 e.stopPropagation();
@@ -1267,8 +1331,9 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
             />
 
             <ImageGeneratorFooterControls
-                models={models}
+                models={modelMenuOptions}
                 model={model}
+                providerId={apiProviderId}
                 showModelMenu={showModelMenu}
                 showSettingsPanel={showSettingsPanel}
                 showResourceLibrary={showResourceLibrary}
@@ -1279,13 +1344,17 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 isRecovering={isRecovering}
                 submitDisabled={!hasPromptContent || isGenerating}
                 submitLabel={statusState.buttonLabel}
+                supportsOutputFormats={supportsOutputFormats}
+                outputSettings={outputSettings}
+                onOutputSettingsChange={(patch: ImageOutputSettings) => setOutputSettings(current => ({ ...current, ...patch }))}
                 isOpenAiGptImageModel={isOpenAiGptImageModel}
                 imageSize={imageSize}
                 quality={quality}
-                displayedAspectRatio={displayedAspectRatio}
+                displayedAspectRatio={isGifOutput ? '自动' : displayedAspectRatio}
                 generateCount={generateCount}
+                singleImageOnly={isGifOutput || (getLocalImageModel(model)?.maxGenerateCount === 1 && isLocalImageProvider(apiProviderId))}
                 aspectRatio={aspectRatio}
-                settingsSummary={settingsSummary}
+                settingsSummary={isGifOutput ? `GIF · ${outputSettings.frameCount} 帧 · ${outputSettings.frameDurationMs}ms` : settingsSummary}
                 availableImageSizes={availableImageSizes}
                 availableImageQualities={availableImageQualities}
                 availableAspectRatios={availableAspectRatios}
@@ -1301,7 +1370,13 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 editingFavoriteId={editingFavoriteId}
                 favoriteLabelDraft={favoriteLabelDraft}
                 onToggleModelMenu={() => { const next = !showModelMenu; closeAllMenus(); setShowModelMenu(next); }}
-                onModelChange={(nextModel) => { setModel(nextModel); setShowModelMenu(false); }}
+                onModelChange={(nextModel) => selectModelAndProvider(getLocalImageModel(nextModel) ? LOCAL_IMAGE_PROVIDER_ID : apiProviderId, nextModel)}
+                onProviderChange={(nextProviderId) => {
+                    const providerModels = getImageModelOptionsForProvider(nextProviderId);
+                    const preferredModel = getImageGenerationDefaults(nextProviderId).model;
+                    const nextModel = providerModels.find((item) => item === preferredModel) || providerModels[0];
+                    if (nextModel) selectModelAndProvider(nextProviderId, nextModel);
+                }}
                 onToggleSettings={() => { const next = !showSettingsPanel; closeAllMenus(); setShowSettingsPanel(next); }}
                 onImageSizeChange={handleImageSizeChange}
                 onAspectRatioChange={setAspectRatio}

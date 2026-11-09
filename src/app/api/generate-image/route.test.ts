@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { POST } from './route';
 import { GET as GET_IMAGE_STATUS } from '../image-status/route';
+import sharp from 'sharp';
 
 function createRequest(body: Record<string, unknown>, headers: Record<string, string> = {}) {
     return new NextRequest('http://localhost:3000/api/generate-image', {
@@ -18,8 +19,76 @@ function createRequest(body: Record<string, unknown>, headers: Record<string, st
 }
 
 describe('generate-image route', () => {
+    it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('submits %s references and validates GIF results through the polling API', async model => {
+        const gif = await sharp(Buffer.from([255, 0, 0, 255, 0, 0, 255, 255]), { raw: { width: 1, height: 2, channels: 4, pageHeight: 1 } })
+            .gif({ delay: [100, 200], loop: 0 }).toBuffer();
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+            data: [{ b64_json: gif.toString('base64') }], output_format: 'gif',
+        }), { status: 200 }));
+        const response = await POST(createRequest({ model, prompt: 'Looping animation', referenceImages: ['data:image/png;base64,aGVsbG8='],
+            outputFormat: 'gif', frameCount: 12, frameDurationMs: 120, imageSize: '1536x864', quality: 'max',
+        }, { 'x-ai-provider': 'magicapi' }));
+        expect(response.status).toBe(200);
+        const { taskId } = await response.json();
+        expect(JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))).toEqual({ model, prompt: 'Looping animation', image: ['aGVsbG8='],
+            n: 1, size: 'auto', quality: 'max', output_format: 'gif', response_format: 'url', frame_count: 12, frame_duration_ms: 120,
+        });
+        await vi.waitFor(async () => {
+            const status = await GET_IMAGE_STATUS(new NextRequest(`http://localhost:3000/api/image-status?taskId=${taskId}`));
+            expect(await status.json()).toMatchObject({ status: 'completed', imageData: `data:image/gif;base64,${gif.toString('base64')}`,
+                media: [{ mimeType: 'image/gif', animated: true, frameCount: 2, durationMs: 300 }],
+            });
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([{ outputFormat: 'svg' }, { outputFormat: 'gif', frameCount: 80 }, { outputFormat: 'gif', frameDurationMs: 25 }])('rejects invalid 2.6 options before a paid request: %j', async invalid => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const response = await POST(createRequest({ model: 'gpt-image-2.6-flare', prompt: 'test', ...invalid }, { 'x-ai-provider': 'magicapi' }));
+        expect(response.status).toBe(400);
+        expect(fetchSpy).not.toHaveBeenCalled();
+    });
     afterEach(() => {
         vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+    });
+
+    it('submits one local model edit job without an API key or client-selected service URL', async () => {
+        vi.stubEnv('LOCAL_IMAGE_SERVICE_URL', 'http://127.0.0.1:18234');
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+            id: 'job_abc_001', status: 'queued',
+        }), { status: 202, headers: { 'content-type': 'application/json' } }));
+
+        const response = await POST(createRequest({
+            prompt: 'Change the fox to white', model: 'qwen-image-2.1-q4',
+            imageSize: '512', aspectRatio: '16:9', generateCount: 1,
+            referenceImages: ['data:image/png;base64,aGVsbG8='],
+        }, {
+            'x-ai-provider': 'qwen-local',
+            'x-ai-api-key': '',
+            'x-ai-base-url': 'https://example.com',
+        }));
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ taskId: 'local-image:job_abc_001', status: 'pending' });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchSpy.mock.calls[0];
+        expect(url).toBe('http://127.0.0.1:18234/v1/jobs');
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+            prompt: 'Change the fox to white', model: 'qwen-image-2.1-q4',
+            imageSize: '512', aspectRatio: '16:9', generateCount: 1,
+            referenceImages: ['aGVsbG8='],
+        });
+    });
+
+    it('rejects unsupported local Qwen 4K requests before submitting', async () => {
+        vi.stubEnv('LOCAL_IMAGE_SERVICE_URL', 'http://127.0.0.1:18234');
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const response = await POST(createRequest({
+            prompt: 'fox', model: 'qwen-image-2.1-q4', imageSize: '4K',
+        }, { 'x-ai-provider': 'qwen-local', 'x-ai-api-key': '' }));
+        expect(response.status).toBe(400);
+        expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it.each([

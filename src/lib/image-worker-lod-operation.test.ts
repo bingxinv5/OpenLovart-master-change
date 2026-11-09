@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chooseLodEncodeType, resolveLodQuality } from './image-worker-lod-operation';
+import { chooseLodEncodeType, getLodDimensions, resolveLodQuality } from './image-worker-lod-operation';
 
 describe('image-worker-lod-operation', () => {
     it('keeps requested quality for photo-like sources', () => {
@@ -17,5 +17,12 @@ describe('image-worker-lod-operation', () => {
         expect(chooseLodEncodeType('image/png')).toBe('image/webp');
         expect(chooseLodEncodeType('image/jpeg')).toBe('image/jpeg');
         expect(chooseLodEncodeType('image/svg+xml')).toBe('image/jpeg');
+        expect(chooseLodEncodeType('image/gif')).toBe('image/webp');
+    });
+
+    it('keeps a full static GIF poster without upscaling, including tiny transparent animations', () => {
+        expect(getLodDimensions(878, 780, 2048, [64, 256, 512, 2048], 'image/gif')).toEqual({ width: 878, height: 780 });
+        expect(getLodDimensions(878, 780, 1024, [64, 256, 512, 2048], 'image/png')).toBeNull();
+        expect(getLodDimensions(4000, 1, 64, [64, 2048], 'image/gif')).toEqual({ width: 64, height: 1 });
     });
 });

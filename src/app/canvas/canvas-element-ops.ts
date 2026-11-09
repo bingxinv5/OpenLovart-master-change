@@ -39,6 +39,62 @@ export function calculateCanvasCenter(
     };
 }
 
+/** Prefer a free visible cell; when the viewport is full, focus a free spot beside the existing content. */
+export function findGeneratorPlacementBounds({
+    elements, viewport, width, height, preferred,
+}: {
+    elements: CanvasElement[];
+    viewport: { pan: { x: number; y: number }; scale: number; width: number; height: number };
+    width: number;
+    height: number;
+    preferred?: { x: number; y: number };
+}) {
+    const scale = Math.max(0.05, viewport.scale);
+    const gap = 32 / scale;
+    const left = (80 - viewport.pan.x) / scale;
+    const top = (64 - viewport.pan.y) / scale;
+    const right = (viewport.width - 32 - viewport.pan.x) / scale;
+    const bottom = (viewport.height - 32 - viewport.pan.y) / scale;
+    const obstacles = elements.filter(element => !element.hidden && element.type !== 'connector' && element.type !== 'frame');
+    const isFree = (x: number, y: number) => obstacles.every(element => (
+        x + width + gap <= element.x || x >= element.x + (element.width || 100) + gap
+        || y + height + gap <= element.y || y >= element.y + (element.height || 100) + gap
+    ));
+    if (preferred) {
+        const bounds = buildCenteredElementBounds(preferred, width, height);
+        if (bounds.x >= left && bounds.y >= top && bounds.x + width <= right && bounds.y + height <= bottom && isFree(bounds.x, bounds.y)) return bounds;
+    }
+    const columns = Math.max(1, Math.floor((right - left + gap) / (width + gap)));
+    const rows = Math.max(1, Math.floor((bottom - top + gap) / (height + gap)));
+    const center = { x: (left + right) / 2, y: (top + bottom) / 2 };
+    const candidates: Array<{ x: number; y: number }> = [];
+    for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+            candidates.push({
+                x: left + (column + 0.5) * (right - left) / columns - width / 2,
+                y: top + (row + 0.5) * (bottom - top) / rows - height / 2,
+            });
+        }
+    }
+    const clampX = (x: number) => Math.max(left, Math.min(x, right - width));
+    const clampY = (y: number) => Math.max(top, Math.min(y, bottom - height));
+    candidates.push({ x: left, y: top }, { x: right - width, y: top },
+        { x: left, y: bottom - height }, { x: right - width, y: bottom - height });
+    obstacles.forEach(element => {
+        candidates.push(
+            { x: element.x + (element.width || 100) + gap, y: clampY(element.y) },
+            { x: element.x - width - gap, y: clampY(element.y) },
+            { x: clampX(element.x), y: element.y + (element.height || 100) + gap },
+            { x: clampX(element.x), y: element.y - height - gap },
+        );
+    });
+    candidates.sort((a, b) => Math.hypot(a.x + width / 2 - center.x, a.y + height / 2 - center.y)
+        - Math.hypot(b.x + width / 2 - center.x, b.y + height / 2 - center.y));
+    const available = candidates.find(point => point.x >= left && point.y >= top && point.x + width <= right && point.y + height <= bottom && isFree(point.x, point.y));
+    return { x: available?.x ?? obstacles.reduce((edge, element) => Math.max(edge, element.x + (element.width || 100)), right) + gap,
+        y: available?.y ?? center.y - height / 2, width, height };
+}
+
 // ── Selection helpers ─────────────────────────────────────────────────
 
 /** BFS-expand a set of IDs to include all frame descendants. */

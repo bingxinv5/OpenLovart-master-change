@@ -1,4 +1,7 @@
+import type { ImageOutputSettings } from '@/lib/geeknow-image';
 import { ChevronDown, Sparkles } from 'lucide-react';
+import { AI_PROVIDER_OPTIONS, type AiProviderId } from '@/lib/ai-providers';
+import { getLocalImageModel } from '@/lib/local-image-models';
 import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
 import { GeneratorRecoveryTaskCard, GeneratorSubmitButton } from './generator-panel-sections';
 import {
@@ -20,6 +23,7 @@ import type {
 interface ImageGeneratorFooterControlsProps {
     models: ImageModel[];
     model: ImageModel;
+    providerId: AiProviderId;
     showModelMenu: boolean;
     showSettingsPanel: boolean;
     showResourceLibrary: boolean;
@@ -31,10 +35,14 @@ interface ImageGeneratorFooterControlsProps {
     submitDisabled: boolean;
     submitLabel: string;
     isOpenAiGptImageModel: boolean;
+    supportsOutputFormats: boolean;
+    outputSettings: Required<ImageOutputSettings>;
+    onOutputSettingsChange: (patch: ImageOutputSettings) => void;
     imageSize: ImageSize;
     quality: ImageQuality;
     displayedAspectRatio: string;
     generateCount: GenerateCount;
+    singleImageOnly: boolean;
     aspectRatio: AspectRatio;
     settingsSummary: string;
     availableImageSizes: ImageSize[];
@@ -53,6 +61,7 @@ interface ImageGeneratorFooterControlsProps {
     favoriteLabelDraft: string;
     onToggleModelMenu: () => void;
     onModelChange: (model: ImageModel) => void;
+    onProviderChange: (providerId: AiProviderId) => void;
     onToggleSettings: () => void;
     onImageSizeChange: (size: ImageSize) => void;
     onAspectRatioChange: (ratio: AspectRatio) => void;
@@ -80,6 +89,7 @@ interface ImageGeneratorFooterControlsProps {
 export function ImageGeneratorFooterControls({
     models,
     model,
+    providerId,
     showModelMenu,
     showSettingsPanel,
     showResourceLibrary,
@@ -91,10 +101,14 @@ export function ImageGeneratorFooterControls({
     submitDisabled,
     submitLabel,
     isOpenAiGptImageModel,
+    supportsOutputFormats,
+    outputSettings,
+    onOutputSettingsChange,
     imageSize,
     quality,
     displayedAspectRatio,
     generateCount,
+    singleImageOnly,
     aspectRatio,
     settingsSummary,
     availableImageSizes,
@@ -113,6 +127,7 @@ export function ImageGeneratorFooterControls({
     favoriteLabelDraft,
     onToggleModelMenu,
     onModelChange,
+    onProviderChange,
     onToggleSettings,
     onImageSizeChange,
     onAspectRatioChange,
@@ -151,11 +166,23 @@ export function ImageGeneratorFooterControls({
                         <ChevronDown size={11} className="text-slate-400" />
                     </button>
                     {showModelMenu && (
-                        <div className="absolute bottom-full mb-1 left-0 bg-white/96 backdrop-blur-xl rounded-[14px] shadow-lg border border-slate-200/60 py-1 z-30 min-w-[200px]">
-                            {models.map((item) => (
-                                <div key={item} onClick={() => onModelChange(item)} className={`px-3 py-2 cursor-pointer hover:bg-slate-50 rounded-lg mx-1 transition-colors ${model === item ? 'bg-slate-50' : ''}`}>
+                        <div className="absolute bottom-full mb-1 left-0 bg-white/96 backdrop-blur-xl rounded-[14px] shadow-lg border border-slate-200/60 py-1 z-30 min-w-[200px] max-h-[70vh] overflow-y-auto">
+                            <div className="border-b border-slate-100 px-2 pb-1.5 mb-1">
+                                <select
+                                    aria-label="生图平台"
+                                    value={providerId}
+                                    onChange={(event) => onProviderChange(event.target.value as AiProviderId)}
+                                    className="w-full rounded-lg bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-700 outline-none"
+                                >
+                                    {AI_PROVIDER_OPTIONS.filter((provider) => provider.capabilities.image).map((provider) => (
+                                        <option key={provider.id} value={provider.id}>{provider.label}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            {models.map((item, index) => (
+                                <button type="button" key={item} onClick={() => onModelChange(item)} className={`block w-full px-3 py-2 text-left cursor-pointer hover:bg-slate-50 rounded-lg transition-colors ${model === item ? 'bg-slate-50' : ''} ${!getLocalImageModel(item) && index > 0 && getLocalImageModel(models[index - 1]) ? 'border-t border-slate-100 mt-1 pt-2' : ''}`}>
                                     <div className={`text-xs font-medium ${model === item ? 'text-violet-600' : 'text-slate-700'}`}>{IMAGE_MODEL_LABELS[item]}</div>
-                                </div>
+                                </button>
                             ))}
                         </div>
                     )}
@@ -163,11 +190,15 @@ export function ImageGeneratorFooterControls({
 
                 <ImageGeneratorSettingsPanel
                     isOpen={showSettingsPanel}
+                    supportsOutputFormats={supportsOutputFormats}
+                    outputSettings={outputSettings}
+                    onOutputSettingsChange={onOutputSettingsChange}
                     isOpenAiGptImageModel={isOpenAiGptImageModel}
                     imageSize={imageSize}
                     quality={quality}
                     displayedAspectRatio={displayedAspectRatio}
                     generateCount={generateCount}
+                    singleImageOnly={singleImageOnly}
                     aspectRatio={aspectRatio}
                     settingsSummary={settingsSummary}
                     availableImageSizes={availableImageSizes}

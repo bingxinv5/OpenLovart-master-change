@@ -1,8 +1,12 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+
 export const MAGICAPI_IMAGE_TASK_PREFIX = 'magicapi:';
 export const MAGICAPI_LOCAL_IMAGE_TASK_PREFIX = 'magicapi-local:';
 
 const LOCAL_JOB_TTL_MS = 2 * 60 * 60 * 1000;
 const MAGICAPI_IMAGE_JOBS_GLOBAL_KEY = Symbol.for('openlovart.magicapi.image.jobs');
+let lastDiskCleanupAt = 0;
 
 export type MagicApiLocalImageJob =
   | {
@@ -48,28 +52,91 @@ function getMagicApiImageJobs(): Map<string, MagicApiLocalImageJob> {
   return target[MAGICAPI_IMAGE_JOBS_GLOBAL_KEY];
 }
 
-export function createMagicApiLocalImageJob(
+export async function createMagicApiLocalImageJob(
   submit: () => Promise<MagicApiImageSubmissionResult>,
-): string {
+): Promise<string> {
   cleanupMagicApiLocalImageJobs();
 
-  const jobs = getMagicApiImageJobs();
   const taskId = createLocalTaskId();
   const now = Date.now();
-  jobs.set(taskId, {
+  const job: MagicApiLocalImageJob = {
     status: 'submitting',
     createdAt: now,
     updatedAt: now,
-  });
+  };
+  await saveMagicApiLocalImageJob(taskId, job);
 
   void runMagicApiImageSubmission(taskId, submit);
 
   return taskId;
 }
 
-export function getMagicApiLocalImageJob(taskId: string): MagicApiLocalImageJob | null {
+export async function getMagicApiLocalImageJob(taskId: string): Promise<MagicApiLocalImageJob | null> {
   cleanupMagicApiLocalImageJobs();
-  return getMagicApiImageJobs().get(taskId) ?? null;
+  const cached = getMagicApiImageJobs().get(taskId);
+  if (cached) return cached;
+  const filename = jobFilename(taskId);
+  if (!filename) return null;
+  try {
+    const job = JSON.parse(await fs.readFile(/* turbopackIgnore: true */ filename, 'utf8')) as MagicApiLocalImageJob;
+    if (!job || typeof job.updatedAt !== 'number' || job.updatedAt < Date.now() - LOCAL_JOB_TTL_MS) return null;
+    if (job.status === 'submitting') {
+      return { ...job, status: 'failed', error: '服务已重启，上次生成结果尚未确认。请在平台查询已有结果，已停止自动重新提交以避免重复扣费。' };
+    }
+    if (job.status !== 'completed' && job.status !== 'failed' && job.status !== 'upstream') return null;
+    getMagicApiImageJobs().set(taskId, job);
+    return job;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[MagicAPI] Failed to restore task:', error);
+    return null;
+  }
+}
+
+function jobDirectory(): string {
+  const configuredDirectory = process.env.MAGICAPI_IMAGE_JOBS_DIR;
+  // Runtime job records are writable data and must never become standalone build inputs.
+  if (configuredDirectory) return path.resolve(/* turbopackIgnore: true */ configuredDirectory);
+  return path.join(/* turbopackIgnore: true */ process.cwd(), '.runtime', 'magicapi-image-jobs');
+}
+
+function jobFilename(taskId: string): string | null {
+  const suffix = taskId.slice(MAGICAPI_LOCAL_IMAGE_TASK_PREFIX.length);
+  if (!taskId.startsWith(MAGICAPI_LOCAL_IMAGE_TASK_PREFIX) || !/^[a-zA-Z0-9-]{8,100}$/.test(suffix)) return null;
+  return path.join(/* turbopackIgnore: true */ jobDirectory(), `${suffix}.json`);
+}
+
+function cleanupExpiredJobFiles() {
+  const now = Date.now();
+  if (now - lastDiskCleanupAt < 10 * 60 * 1000) return;
+  lastDiskCleanupAt = now;
+  const directory = jobDirectory();
+  void (async () => {
+    const entries = await fs.readdir(/* turbopackIgnore: true */ directory, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[a-zA-Z0-9-]{8,100}\.json(?:\.[a-zA-Z0-9-]+\.tmp)?$/.test(entry.name)) continue;
+      const filename = path.join(/* turbopackIgnore: true */ directory, entry.name);
+      try {
+        const stat = await fs.stat(/* turbopackIgnore: true */ filename);
+        if (stat.mtimeMs < now - LOCAL_JOB_TTL_MS) await fs.unlink(/* turbopackIgnore: true */ filename);
+      } catch { /* Another worker may have already removed an expired record. */ }
+    }
+  })().catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') console.warn('[MagicAPI] Failed to clean up expired task records:', error);
+  });
+}
+
+export async function saveMagicApiLocalImageJob(taskId: string, job: MagicApiLocalImageJob): Promise<void> {
+  const filename = jobFilename(taskId);
+  if (!filename) throw new Error('无效的 GeekNow 本地任务号');
+  await fs.mkdir(/* turbopackIgnore: true */ path.dirname(filename), { recursive: true });
+  const temporary = `${filename}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(/* turbopackIgnore: true */ temporary, JSON.stringify(job), 'utf8');
+    await fs.rename(/* turbopackIgnore: true */ temporary, filename);
+  } finally {
+    await fs.unlink(/* turbopackIgnore: true */ temporary).catch(() => undefined);
+  }
+  getMagicApiImageJobs().set(taskId, job);
 }
 
 export function isMagicApiLocalImageTaskId(taskId: string): boolean {
@@ -113,7 +180,7 @@ async function runMagicApiImageSubmission(
       : null;
 
     if (upstreamTaskId) {
-      jobs.set(taskId, {
+      await saveMagicApiLocalImageJob(taskId, {
         status: 'upstream',
         createdAt: current.createdAt,
         updatedAt: now,
@@ -122,12 +189,19 @@ async function runMagicApiImageSubmission(
       return;
     }
 
-    jobs.set(taskId, {
+    const completed: MagicApiLocalImageJob = {
       status: 'completed',
       createdAt: current.createdAt,
       updatedAt: now,
       data: result.data,
-    });
+    };
+    try {
+      await saveMagicApiLocalImageJob(taskId, completed);
+    } catch (writeError) {
+      // A completed paid request must remain downloadable even if its durable write fails.
+      jobs.set(taskId, completed);
+      console.error('[MagicAPI] Result is available in memory but could not be persisted:', writeError);
+    }
   } catch (error: unknown) {
     const jobs = getMagicApiImageJobs();
     const current = jobs.get(taskId);
@@ -135,16 +209,19 @@ async function runMagicApiImageSubmission(
       return;
     }
 
-    jobs.set(taskId, {
+    const failed: MagicApiLocalImageJob = {
       status: 'failed',
       createdAt: current.createdAt,
       updatedAt: Date.now(),
       error: error instanceof Error ? error.message : String(error),
-    });
+    };
+    jobs.set(taskId, failed);
+    await saveMagicApiLocalImageJob(taskId, failed).catch((writeError) => console.error('[MagicAPI] Cannot persist task failure:', writeError));
   }
 }
 
 function cleanupMagicApiLocalImageJobs() {
+  cleanupExpiredJobFiles();
   const jobs = getMagicApiImageJobs();
   const cutoff = Date.now() - LOCAL_JOB_TTL_MS;
   for (const [taskId, job] of jobs) {

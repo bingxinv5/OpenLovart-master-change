@@ -22,7 +22,10 @@ export function useCanvasFloatingPanelFollower({
     panelScale = 1,
     fallbackPanelWidth,
     gap = 20,
+    aboveGap = gap,
     margin = 16,
+    marginLeft = margin,
+    marginTop = margin,
 }: {
     panelRef: RefObject<HTMLDivElement | null>;
     anchorElement: FloatingPanelAnchorElement | null | undefined;
@@ -31,7 +34,10 @@ export function useCanvasFloatingPanelFollower({
     panelScale?: number;
     fallbackPanelWidth: number;
     gap?: number;
+    aboveGap?: number;
     margin?: number;
+    marginLeft?: number;
+    marginTop?: number;
 }) {
     useLayoutEffect(() => {
         const panel = panelRef.current;
@@ -93,7 +99,10 @@ export function useCanvasFloatingPanelFollower({
                     viewportWidth,
                     viewportHeight,
                     gap,
+                    aboveGap,
                     margin,
+                    marginLeft,
+                    marginTop,
                 });
                 const left = roundPanelPosition(position.left + originLeft);
                 const top = roundPanelPosition(position.top + originTop);
@@ -159,7 +168,10 @@ export function useCanvasFloatingPanelFollower({
         enabled,
         fallbackPanelWidth,
         gap,
+        aboveGap,
         margin,
+        marginLeft,
+        marginTop,
         panelRef,
         panelScale,
         visualViewportRef,

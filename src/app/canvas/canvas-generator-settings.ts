@@ -19,6 +19,9 @@ type GeneratorSettingKey = keyof Pick<CanvasElement,
     | 'selectedAspectRatio'
     | 'selectedImageSize'
     | 'selectedImageQuality'
+    | 'selectedOutputFormat'
+    | 'selectedFrameCount'
+    | 'selectedFrameDurationMs'
     | 'selectedGenerateCount'
     | 'selectedDuration'
     | 'selectedEnhancePrompt'
@@ -28,7 +31,7 @@ type GeneratorSettingKey = keyof Pick<CanvasElement,
 >;
 
 const GENERATOR_SETTING_KEYS: Record<CanvasGeneratorElementType, readonly GeneratorSettingKey[]> = {
-    'image-generator': ['selectedModel', 'selectedAspectRatio', 'selectedImageSize', 'selectedImageQuality', 'selectedGenerateCount'],
+    'image-generator': ['selectedModel', 'selectedAspectRatio', 'selectedImageSize', 'selectedImageQuality', 'selectedGenerateCount', 'selectedOutputFormat', 'selectedFrameCount', 'selectedFrameDurationMs'],
     'video-generator': ['selectedModel', 'selectedAspectRatio', 'selectedDuration', 'selectedEnhancePrompt', 'selectedDomesticMode', 'selectedResolution', 'selectedGenerateAudio'],
     'storyboard-planner': [],
 };

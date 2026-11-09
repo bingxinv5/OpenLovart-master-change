@@ -1,3 +1,4 @@
+import type { ImageOutputSettings } from '@/lib/geeknow-image';
 import { useEffect, useRef } from 'react';
 import type { ElementChangeHandler } from './generator-panel-shared';
 import { serializeReferenceImages, usePersistGeneratorValue } from './generator-panel-hooks';
@@ -22,6 +23,7 @@ export function useImageGeneratorPanelPersistence({
     generateCount,
     imageSize,
     quality,
+    outputSettings,
     referenceImages,
     onElementChange,
 }: {
@@ -31,6 +33,7 @@ export function useImageGeneratorPanelPersistence({
     generateCount: GenerateCount;
     imageSize: ImageSize;
     quality: ImageQuality;
+    outputSettings?: Required<ImageOutputSettings>;
     referenceImages: Array<File | string>;
     onElementChange?: ElementChangeHandler;
 }) {
@@ -80,6 +83,19 @@ export function useImageGeneratorPanelPersistence({
 
         onElementChange?.(elementId, patch);
     }, [aspectRatio, elementId, generateCount, imageSize, model, onElementChange, quality]);
+
+    const lastOutputSettingsRef = useRef('');
+    useEffect(() => {
+        if (!outputSettings) return;
+        const key = JSON.stringify([elementId, outputSettings]);
+        if (lastOutputSettingsRef.current === key) return;
+        lastOutputSettingsRef.current = key;
+        onElementChange?.(elementId, {
+            selectedOutputFormat: outputSettings.outputFormat,
+            selectedFrameCount: outputSettings.frameCount,
+            selectedFrameDurationMs: outputSettings.frameDurationMs,
+        });
+    }, [elementId, onElementChange, outputSettings]);
 
     usePersistGeneratorValue({
         elementId,

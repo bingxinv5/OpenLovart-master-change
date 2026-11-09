@@ -21,7 +21,14 @@ export function resolveLodQuality(sourceMime: string, level: number, qualities?:
 }
 
 export function chooseLodEncodeType(sourceMime: string): 'image/webp' | 'image/jpeg' {
-  return sourceMime.startsWith('image/png') ? 'image/webp' : 'image/jpeg';
+  return sourceMime.startsWith('image/png') || sourceMime === 'image/gif' ? 'image/webp' : 'image/jpeg';
+}
+
+export function getLodDimensions(width: number, height: number, level: number, levels: number[], mime: string) {
+  // GIFs also need a static poster when the original fits inside the largest tier.
+  if (width <= level && height <= level && (mime !== 'image/gif' || level !== Math.max(...levels))) return null;
+  const ratio = Math.min(1, level / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)) };
 }
 
 export async function encodeLodBlob(
@@ -40,5 +47,5 @@ export async function encodeLodBlob(
     // Fall through to jpeg.
   }
 
-  return canvas.convertToBlob({ type: 'image/jpeg', quality });
+  return canvas.convertToBlob({ type: sourceMime === 'image/gif' ? 'image/png' : 'image/jpeg', quality });
 }

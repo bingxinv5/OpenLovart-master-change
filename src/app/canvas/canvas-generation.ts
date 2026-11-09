@@ -21,6 +21,8 @@ import {
     type GenerationTaskPatch,
 } from '@/lib/generation-task-state';
 import { resolveVideoResolutionPixelDimensions } from '@/lib/canvas-media-dimensions';
+import { isGeekNowImage26Model } from '@/lib/geeknow-image';
+import { buildGeekNowImageSettingChips } from '@/components/lovart/canvas-element-display-utils';
 
 export type GeneratorSubmittingMap = Record<string, boolean>;
 
@@ -119,13 +121,15 @@ function buildQueueMetaChips(element: GenerationQueueElement, kind: 'image' | 'v
     if (element.selectedModel?.trim()) {
         chips.push(element.selectedModel.trim());
     }
-    if (element.selectedAspectRatio?.trim()) {
+    const geekNowImage = kind === 'image' && isGeekNowImage26Model(element.selectedModel);
+    if (geekNowImage) chips.push(...buildGeekNowImageSettingChips(element));
+    if (!geekNowImage && element.selectedAspectRatio?.trim()) {
         chips.push(element.selectedAspectRatio.trim());
     }
-    if (kind === 'image' && isImageGenerationQueueElement(element) && element.selectedImageSize?.trim()) {
+    if (!geekNowImage && kind === 'image' && isImageGenerationQueueElement(element) && element.selectedImageSize?.trim()) {
         chips.push(element.selectedImageSize.trim());
     }
-    if (kind === 'image' && isImageGenerationQueueElement(element) && element.selectedImageQuality?.trim() && element.selectedImageQuality.trim() !== 'auto') {
+    if (!geekNowImage && kind === 'image' && isImageGenerationQueueElement(element) && element.selectedImageQuality?.trim() && element.selectedImageQuality.trim() !== 'auto') {
         chips.push(`质量 ${element.selectedImageQuality.trim()}`);
     }
     if (kind === 'video' && isVideoGenerationQueueElement(element) && element.selectedDuration?.trim()) {
@@ -185,6 +189,7 @@ export function buildGenerationQueueItems(
             const kind: 'image' | 'video' = element.type === 'video-generator' || element.type === 'video' ? 'video' : 'image';
             const hasAcceptedTask = !!element.generatingTaskId && element.generatingTaskId !== 'ai-editing';
             const progress = element.generatingProgress || 0;
+            const indeterminate = kind === 'image' && isGeekNowImage26Model(element.selectedModel);
             const isSubmitting = !!generatorSubmittingMap[element.id] && !hasAcceptedTask;
             const isStoryboardPlanner = element.type === 'storyboard-planner';
             const isCanvasImage = element.type === 'image';
@@ -272,7 +277,7 @@ export function buildGenerationQueueItems(
                                     : '结果整理中，准备替换到画布',
                 canResume: !!element.generatingError && !isStoryboardPlanner,
                 statusLabel,
-                progress,
+                progress: indeterminate ? 0 : progress,
                 tone,
             };
 

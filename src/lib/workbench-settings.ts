@@ -1,4 +1,6 @@
 'use client';
+import { isGeekNowImage26Model, supportsGeekNowImage26, resolveGeekNowImagePreset, resolveGeekNowImageSize, resolveGeekNowImageQuality, normalizeImageOutputSettings, type ImageOutputSettings, type ImageGenerationQuality } from './geeknow-image';
+
 
 import {
   MAGICAPI_IMAGE_ASPECT_RATIO_OPTIONS,
@@ -18,7 +20,7 @@ import {
   resolveOpenAiGptImageAspectRatio,
   resolveOpenAiGptImageSize,
 } from './image-generation-models';
-import type { OpenAiGptImageQuality } from './image-generation-models';
+
 import {
   AI_PROVIDER_OPTIONS,
   DEFAULT_AI_PROVIDER_ID,
@@ -26,9 +28,11 @@ import {
   getProviderVideoModels,
   isJieKouProvider,
   isMagicApiProvider,
+  isLocalImageProvider,
   normalizeAiProviderId,
   type AiProviderId,
 } from './ai-providers';
+import { DEFAULT_LOCAL_IMAGE_MODEL, getLocalImageModel, LOCAL_IMAGE_MODELS } from './local-image-models';
 import {
   VIDEO_DURATION_OPTIONS,
   getDefaultVideoModelForProvider,
@@ -66,16 +70,19 @@ export const IMAGE_DEFAULT_MODEL_OPTIONS = [
   'gemini-3-pro-image-preview',
   'grok-4-2-image',
   'gpt-image-2-pro',
-  'gpt-image-2.5-sunburst',
+  'gpt-image-2.6-flare',
+        'gpt-image-2.6-sunburst',
+        'gpt-image-2.5-sunburst',
   'gpt-image-2.5-flare',
+  ...LOCAL_IMAGE_MODELS.map((model) => model.id),
 ] as const;
 export type ImageDefaultModel = typeof IMAGE_DEFAULT_MODEL_OPTIONS[number];
 
-export interface ImageGenerationDefaults {
+export interface ImageGenerationDefaults extends ImageOutputSettings {
   model: ImageDefaultModel;
   aspectRatio: 'auto' | '1:1' | '4:3' | '3:4' | '16:9' | '9:16' | '2:3' | '3:2' | '4:5' | '5:4' | '21:9' | '9:21';
   imageSize: string;
-  quality: OpenAiGptImageQuality;
+  quality: ImageGenerationQuality;
   generateCount: 1 | 2 | 3 | 4;
 }
 
@@ -129,6 +136,13 @@ export const DEFAULT_IMAGE_PROVIDER_DEFAULTS: Record<AiProviderId, ImageGenerati
     quality: 'auto',
     generateCount: 1,
   },
+  'qwen-local': {
+    model: DEFAULT_LOCAL_IMAGE_MODEL.id,
+    aspectRatio: DEFAULT_LOCAL_IMAGE_MODEL.defaultAspectRatio as ImageGenerationDefaults['aspectRatio'],
+    imageSize: DEFAULT_LOCAL_IMAGE_MODEL.defaultSize,
+    quality: 'auto',
+    generateCount: 1,
+  },
 };
 
 export const DEFAULT_VIDEO_PROVIDER_DEFAULTS: Record<AiProviderId, VideoGenerationDefaults> = {
@@ -164,6 +178,12 @@ export const DEFAULT_VIDEO_PROVIDER_DEFAULTS: Record<AiProviderId, VideoGenerati
   },
   laomandi: {
     model: 'doubao-seedance-2-0-260128',
+    aspectRatio: '16:9',
+    duration: '5s',
+    enhancePrompt: true,
+  },
+  'qwen-local': {
+    model: 'veo3.1',
     aspectRatio: '16:9',
     duration: '5s',
     enhancePrompt: true,
@@ -267,7 +287,7 @@ function getDefaultImageDefaultsForProvider(providerId: AiProviderId): ImageGene
 function getImageDefaultModelsForProvider(providerId: AiProviderId): ImageDefaultModel[] {
   const providerModels = getProviderImageModels(providerId).filter(isImageDefaultModel);
   return providerModels.length > 0 ? providerModels : IMAGE_DEFAULT_MODEL_OPTIONS.filter(
-    (model) => model !== 'gpt-image-2.5-sunburst' && model !== 'gpt-image-2.5-flare',
+    (model) => !isGeekNowImage26Model(model) && model !== 'gpt-image-2.5-sunburst' && model !== 'gpt-image-2.5-flare',
   );
 }
 
@@ -283,6 +303,7 @@ function resolveMagicApiDefaultImageSize(
   fallbackImageSize: string,
   fallbackAspectRatio: ImageGenerationDefaults['aspectRatio'],
 ): string {
+  if (isGeekNowImage26Model(model)) return resolveGeekNowImageSize(rawImageSize, aspectRatio);
   if (isOpenAiGptImageModel(model)) {
     const options = getMagicApiGptImageSizeOptions(model);
     if (typeof rawImageSize === 'string' && options.includes(rawImageSize.trim() as (typeof options)[number])) {
@@ -329,6 +350,12 @@ function resolveDefaultImageSize(
   fallbackImageSize: string,
   fallbackAspectRatio: ImageGenerationDefaults['aspectRatio'],
 ): string {
+  if (isLocalImageProvider(providerId)) {
+    const localModel = getLocalImageModel(model);
+    return typeof rawImageSize === 'string' && localModel && Object.hasOwn(localModel.sizes, rawImageSize)
+      ? rawImageSize
+      : localModel?.defaultSize ?? fallbackImageSize;
+  }
   if (isMagicApiProvider(providerId)) {
     return resolveMagicApiDefaultImageSize(model, rawImageSize, aspectRatio, fallbackImageSize, fallbackAspectRatio);
   }
@@ -363,7 +390,16 @@ function resolveDefaultAspectRatio(
   parsedAspectRatio: ImageGenerationDefaults['aspectRatio'],
   fallbackAspectRatio: ImageGenerationDefaults['aspectRatio'],
 ): ImageGenerationDefaults['aspectRatio'] {
+  if (isLocalImageProvider(providerId)) {
+    const localModel = getLocalImageModel(model);
+    return localModel?.aspectRatios.includes(parsedAspectRatio)
+      ? parsedAspectRatio
+      : (localModel?.defaultAspectRatio ?? fallbackAspectRatio) as ImageGenerationDefaults['aspectRatio'];
+  }
   if (isMagicApiProvider(providerId)) {
+    if (isGeekNowImage26Model(model)) {
+      return resolveGeekNowImagePreset(imageSize, parsedAspectRatio).aspectRatio;
+    }
     const allowedAspectRatios = isOpenAiGptImageModel(model)
       ? getMagicApiGptImageAspectRatioOptions(model)
       : (MAGICAPI_IMAGE_ASPECT_RATIO_OPTIONS as readonly string[]);
@@ -393,7 +429,8 @@ function resolveDefaultAspectRatio(
   return parsedAspectRatio === '9:21' ? '9:16' : parsedAspectRatio;
 }
 
-function resolveDefaultQuality(providerId: AiProviderId, model: ImageDefaultModel, rawQuality: unknown): OpenAiGptImageQuality {
+function resolveDefaultQuality(providerId: AiProviderId, model: ImageDefaultModel, rawQuality: unknown): ImageGenerationQuality {
+  if (supportsGeekNowImage26(providerId, model)) return resolveGeekNowImageQuality(rawQuality);
   if (isOpenAiGptImageModel(model)) {
     if (isJieKouProvider(providerId)) {
       return resolveJieKouGptImageQuality(rawQuality);
@@ -423,7 +460,9 @@ function sanitizeImageDefaults(
   const imageSize = resolveDefaultImageSize(providerId, model, parsed.imageSize, parsedAspectRatio, fallback.imageSize, fallback.aspectRatio);
   const quality = resolveDefaultQuality(providerId, model, parsed.quality ?? fallback.quality);
   const aspectRatio = resolveDefaultAspectRatio(providerId, model, imageSize, parsedAspectRatio, fallback.aspectRatio);
-  const generateCount = parsed.generateCount === 1 || parsed.generateCount === 2 || parsed.generateCount === 3 || parsed.generateCount === 4
+  const generateCount = isLocalImageProvider(providerId)
+    ? 1
+    : parsed.generateCount === 1 || parsed.generateCount === 2 || parsed.generateCount === 3 || parsed.generateCount === 4
     ? parsed.generateCount
     : fallback.generateCount;
 
@@ -433,6 +472,7 @@ function sanitizeImageDefaults(
     imageSize,
     quality,
     generateCount,
+    ...(supportsGeekNowImage26(providerId, model) ? normalizeImageOutputSettings(parsed) : {}),
   };
 }
 

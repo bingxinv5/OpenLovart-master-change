@@ -166,7 +166,7 @@ export function VideoGeneratorSettingsPanel({
                         <span className="text-xs font-medium text-slate-700">生成设置</span>
                         <span className="text-[10px] text-slate-400">{isDomesticModel ? `${domesticMode === 'first-last-frame' ? '首尾帧' : '全能参考'} · ` : ''}{aspectRatio}{showResolution ? ` · ${resolution.toUpperCase()}` : ''} · {duration}</span>
                     </div>
-                    <div className="p-4 space-y-0">
+                    <div className="max-h-[min(60vh,var(--canvas-popover-body-max-height,60vh))] overflow-y-auto p-4 space-y-0">
                         {isDomesticModel && (
                             <div className="rounded-xl bg-gradient-to-r from-slate-50 to-slate-100/80 p-3 mb-4">
                                 <div className="mb-2 text-[11px] font-semibold text-slate-600">生成方式</div>

@@ -1,4 +1,7 @@
+import type { ImageOutputSettings } from './geeknow-image';
+import type { ImageFileArtifact, ImageFileMetadata } from './image-file-format';
 import { apiSettingsHeaders, type AiFeatureId } from './api-settings';
+import { isLocalImageTaskId, isLegacyQwenTaskId } from './local-image-models';
 import { resolveImageRequest, resolveVideoRequest } from './generation-defaults';
 import {
   shouldUseDomesticImageBatching,
@@ -9,6 +12,7 @@ export type GenerationTaskType = 'image' | 'video';
 export const GENERATION_POLLING_CONFIG = {
   intervalMs: 1500,
   statusRequestTimeoutMs: 15_000,
+  imageResultRequestTimeoutMs: 75_000,
   retryableErrorThreshold: 3,
   videoRetryableErrorTimeoutMs: 15 * 60 * 1000,
   videoBackoffAfterMs: 10 * 60 * 1000,
@@ -24,11 +28,27 @@ export const GENERATION_POLLING_CONFIG = {
   },
 } as const;
 
+const LOCAL_IMAGE_POLL_INTERVAL_MS = 5_000;
+const LOCAL_IMAGE_TIMEOUT_MS = 4 * 60 * 60 * 1000;
+
+export function getGenerationTaskPollingTimeouts(taskType: GenerationTaskType, taskId: string) {
+  if (taskType === 'image' && (isLocalImageTaskId(taskId) || isLegacyQwenTaskId(taskId))) {
+    return { staleTimeoutMs: LOCAL_IMAGE_TIMEOUT_MS, hardTimeoutMs: LOCAL_IMAGE_TIMEOUT_MS };
+  }
+  return {
+    staleTimeoutMs: GENERATION_POLLING_CONFIG.staleTimeoutMs[taskType],
+    hardTimeoutMs: GENERATION_POLLING_CONFIG.hardTimeoutMs[taskType],
+  };
+}
+
 export type GenerationPollResult =
   | {
       status: 'completed';
       resultUrl: string | null;
       resultUrls?: string[];
+      warning?: string;
+      media?: ImageFileMetadata[];
+      auxiliary?: ImageFileArtifact[];
     }
   | {
       status: 'failed';
@@ -43,7 +63,7 @@ export type GenerationPollResult =
       progress: number;
     };
 
-export type ImageGenerationRequest = {
+export type ImageGenerationRequest = ImageOutputSettings & {
   prompt: string;
   model?: string;
   aspectRatio?: string;
@@ -151,6 +171,7 @@ export async function requestImageGeneration(
     referenceImages: resolved.referenceImages,
     referenceImage: resolved.referenceImage,
     forceAsync: true,
+    ...(resolved.outputFormat ? { outputFormat: resolved.outputFormat, frameCount: resolved.frameCount, frameDurationMs: resolved.frameDurationMs } : {}),
   };
 
   const response = await requestJsonResponse('/api/generate-image', requestBody, { feature: 'image' });
@@ -206,7 +227,8 @@ export async function pollGenerationTask(
   const response = await fetch(apiPath, {
     headers: { ...apiSettingsHeaders(taskType) },
     signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(GENERATION_POLLING_CONFIG.statusRequestTimeoutMs)
+      ? AbortSignal.timeout(taskType === 'image' && taskId.startsWith('magicapi-local:')
+        ? GENERATION_POLLING_CONFIG.imageResultRequestTimeoutMs : GENERATION_POLLING_CONFIG.statusRequestTimeoutMs)
       : undefined,
   });
   const data = await parseResponseJson(response);
@@ -237,6 +259,11 @@ export async function pollGenerationTask(
       status: 'completed',
       resultUrl,
       resultUrls,
+      ...(typeof data.warning === 'string' ? { warning: data.warning } : {}),
+      ...(Array.isArray(data.media) ? { media: data.media as ImageFileMetadata[] } : {}),
+      ...(Array.isArray(data.auxiliary) ? { auxiliary: data.auxiliary.filter((item): item is ImageFileArtifact =>
+        !!item && typeof item === 'object' && typeof item.content === 'string'
+        && (item.content.startsWith('data:image/') || /^https?:\/\//.test(item.content))) } : {}),
     };
   }
 
@@ -270,7 +297,7 @@ export async function waitForGenerationTask(
     onProgress?: (progress: number) => void;
   } = {},
 ): Promise<GenerationPollResult> {
-  const strategy = getGenerationPollingStrategy(taskType, options);
+  const strategy = getGenerationPollingStrategy(taskType, options, taskId);
   const {
     intervalMs,
     maxAttempts,
@@ -317,10 +344,10 @@ export function getGenerationPollingStrategy(
     retryableErrorThreshold?: number;
     onProgress?: (progress: number) => void;
   } = {},
+  taskId: string = '',
 ) {
-  const intervalMs = options.intervalMs ?? GENERATION_POLLING_CONFIG.intervalMs;
-  const staleTimeoutMs = GENERATION_POLLING_CONFIG.staleTimeoutMs[taskType];
-  const hardTimeoutMs = GENERATION_POLLING_CONFIG.hardTimeoutMs[taskType];
+  const intervalMs = options.intervalMs ?? getGenerationPollingDelay(taskType, 0, false, taskId);
+  const { staleTimeoutMs, hardTimeoutMs } = getGenerationTaskPollingTimeouts(taskType, taskId);
 
   return {
     intervalMs,
@@ -336,7 +363,11 @@ export function getGenerationPollingDelay(
   taskType: GenerationTaskType,
   elapsedMs: number,
   isLongRunning: boolean = false,
+  taskId: string = '',
 ): number {
+  if (taskType === 'image' && (isLocalImageTaskId(taskId) || isLegacyQwenTaskId(taskId))) {
+    return LOCAL_IMAGE_POLL_INTERVAL_MS;
+  }
   if (taskType !== 'video') {
     return GENERATION_POLLING_CONFIG.intervalMs;
   }

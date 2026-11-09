@@ -14,6 +14,17 @@ const ASCII_WORD_CHAR_REGEX = /[A-Za-z0-9]/;
 const MENTION_CHIP_CLASS_NAME = 'mx-0.5 inline-flex h-6 max-w-[180px] select-none items-center gap-1 overflow-hidden rounded-md border border-sky-200/90 bg-sky-50 px-1.5 text-[11px] font-semibold leading-none text-sky-700 shadow-sm align-[-0.25em]';
 const MENTION_THUMB_CLASS_NAME = 'flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden rounded bg-white/70 text-[8px] leading-none text-sky-700';
 const MENTION_LABEL_CLASS_NAME = 'min-w-0 flex-1 truncate';
+const EDITOR_HISTORY_LIMIT = 100;
+const TYPING_UNDO_GROUP_MS = 750;
+
+type EditorSnapshot = { value: string; selection: TextareaSelection };
+type EditorHistory = {
+    undo: EditorSnapshot[];
+    redo: EditorSnapshot[];
+    current: EditorSnapshot;
+    lastEditKind: 'typing' | 'other' | null;
+    lastEditAt: number;
+};
 
 export interface GeneratorPromptMentionEditorItem extends PromptMentionLike {
     id: string;
@@ -142,6 +153,11 @@ function getNodeTextLength(node: Node): number {
 }
 
 function extractEditorText(root: HTMLElement): string {
+    // Browsers leave a lone <br> behind when a contenteditable is emptied by
+    // Cut/Delete. It is a caret placeholder, not a newline in the prompt.
+    if (root.childNodes.length === 1 && isElementNode(root.firstChild) && root.firstChild.tagName === 'BR') {
+        return '';
+    }
     const parts: string[] = [];
 
     const walk = (node: Node) => {
@@ -182,6 +198,35 @@ function areStringArraysEqual(left: string[], right: string[]) {
 
 function getMentionsSignature(mentions: GeneratorPromptMentionEditorItem[]) {
     return mentions.map((mention) => [mention.id, mention.token, mention.name, mention.kind ?? 'image'].join(':')).join('|');
+}
+
+function getMentionPreviewSources(mentions: GeneratorPromptMentionEditorItem[]) {
+    return mentions.map((mention) => mention.previewImage);
+}
+
+function arePreviewSourcesEqual(left: Array<string | File | undefined>, right: Array<string | File | undefined>) {
+    return left.length === right.length && left.every((source, index) => source === right[index]);
+}
+
+function getPlainTextFromHtml(html: string): string {
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const parts: string[] = [];
+    const blockTags = new Set(['ADDRESS', 'ARTICLE', 'BLOCKQUOTE', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'P', 'PRE', 'SECTION']);
+    const walk = (node: Node) => {
+        if (isTextNode(node)) {
+            parts.push(node.textContent ?? '');
+            return;
+        }
+        if (!isElementNode(node) || node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return;
+        if (node.tagName === 'BR') {
+            parts.push('\n');
+            return;
+        }
+        node.childNodes.forEach(walk);
+        if (blockTags.has(node.tagName)) parts.push('\n');
+    };
+    body.childNodes.forEach(walk);
+    return parts.join('').replace(/\n+$/, '').replace(/\r\n?/g, '\n');
 }
 
 function setPreviewImageSource(img: HTMLImageElement, image: string | File) {
@@ -440,7 +485,7 @@ function getPositionForOffset(root: HTMLElement, targetOffset: number): { node: 
             if (node.tagName === 'BR') {
                 const brEnd = currentOffset + 1;
                 if (safeOffset <= brEnd) {
-                    setPositionAroundNode(node, true);
+                    setPositionAroundNode(node, safeOffset === brEnd);
                     return;
                 }
                 currentOffset = brEnd;
@@ -591,8 +636,19 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
     const editorRef = React.useRef<HTMLDivElement>(null);
     const pendingSelectionRef = React.useRef<TextareaSelection | null>(null);
     const renderedMentionsSignatureRef = React.useRef('');
+    const renderedPreviewSourcesRef = React.useRef<Array<string | File | undefined>>([]);
     const draggingMentionRef = React.useRef<{ token: string; start: number; end: number } | null>(null);
     const isComposingRef = React.useRef(false);
+    const compositionStartRef = React.useRef<EditorSnapshot | null>(null);
+    const beforeInputSelectionRef = React.useRef<TextareaSelection | null>(null);
+    const boundaryDragRef = React.useRef<{ anchor: number; edge: 'start' | 'end' | null } | null>(null);
+    const historyRef = React.useRef<EditorHistory>({
+        undo: [],
+        redo: [],
+        current: { value, selection: { start: value.length, end: value.length } },
+        lastEditKind: null,
+        lastEditAt: 0,
+    });
     const [hasEditorContent, setHasEditorContent] = React.useState(() => value.length > 0);
     const hasEditorContentRef = React.useRef(value.length > 0);
 
@@ -609,6 +665,36 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
     React.useEffect(() => {
         updateHasEditorContent(value);
     }, [updateHasEditorContent, value]);
+
+    const renderValue = React.useCallback((editor: HTMLElement, nextValue: string) => {
+        renderEditorContent(editor, nextValue, mentions);
+        renderedMentionsSignatureRef.current = getMentionsSignature(mentions);
+        renderedPreviewSourcesRef.current = getMentionPreviewSources(mentions);
+    }, [mentions]);
+
+    const recordEdit = React.useCallback((nextValue: string, nextSelection: TextareaSelection, kind: 'typing' | 'other' = 'other', beforeSelection?: TextareaSelection) => {
+        const history = historyRef.current;
+        if (history.current.value === nextValue) {
+            history.current = { value: nextValue, selection: nextSelection };
+            return;
+        }
+        const previousSelection = beforeSelection ?? history.current.selection;
+        const now = performance.now();
+        const canJoinTyping = kind === 'typing'
+            && history.lastEditKind === 'typing'
+            && now - history.lastEditAt < TYPING_UNDO_GROUP_MS
+            && previousSelection.start === previousSelection.end
+            && previousSelection.start === history.current.selection.start
+            && previousSelection.end === history.current.selection.end;
+        if (!canJoinTyping) {
+            history.undo.push({ value: history.current.value, selection: previousSelection });
+            if (history.undo.length > EDITOR_HISTORY_LIMIT) history.undo.shift();
+        }
+        history.redo = [];
+        history.current = { value: nextValue, selection: nextSelection };
+        history.lastEditKind = kind;
+        history.lastEditAt = now;
+    }, []);
 
     const readValue = React.useCallback(() => {
         return editorRef.current ? extractEditorText(editorRef.current) : value;
@@ -630,6 +716,8 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
             end: Math.max(nextSelection.start, nextSelection.end),
         };
         pendingSelectionRef.current = normalizedSelection;
+        historyRef.current.current.selection = normalizedSelection;
+        historyRef.current.lastEditKind = null;
         if (editorRef.current) {
             editorRef.current.focus();
             applyEditorSelection(editorRef.current, normalizedSelection);
@@ -637,17 +725,17 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
     }, [readValue]);
 
     const commitValue = React.useCallback((nextValue: string, selection: TextareaSelection) => {
+        recordEdit(nextValue, selection, 'other', readSelection());
         pendingSelectionRef.current = selection;
         if (!editorRef.current) {
             return;
         }
 
         updateHasEditorContent(nextValue);
-        renderEditorContent(editorRef.current, nextValue, mentions);
-        renderedMentionsSignatureRef.current = getMentionsSignature(mentions);
+        renderValue(editorRef.current, nextValue);
         editorRef.current.focus();
         applyEditorSelection(editorRef.current, selection);
-    }, [mentions, updateHasEditorContent]);
+    }, [readSelection, recordEdit, renderValue, updateHasEditorContent]);
 
     React.useImperativeHandle(ref, () => ({
         focus: () => editorRef.current?.focus(),
@@ -668,12 +756,22 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
         }
 
         const currentValue = extractEditorText(editor);
+        if (historyRef.current.current.value !== value) {
+            historyRef.current = {
+                undo: [],
+                redo: [],
+                current: { value, selection: pendingSelectionRef.current ?? { start: value.length, end: value.length } },
+                lastEditKind: null,
+                lastEditAt: 0,
+            };
+        }
         const mentionsSignature = getMentionsSignature(mentions);
         const expectedMentionTokens = buildPromptComposerSegments(value, mentions)
             .filter((segment) => segment.type === 'mention')
             .map((segment) => segment.mention.token);
         const canKeepDom = currentValue === value
             && renderedMentionsSignatureRef.current === mentionsSignature
+            && arePreviewSourcesEqual(renderedPreviewSourcesRef.current, getMentionPreviewSources(mentions))
             && areStringArraysEqual(getRenderedMentionTokens(editor), expectedMentionTokens);
 
         if (canKeepDom) {
@@ -681,8 +779,7 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
             return;
         }
 
-        renderEditorContent(editor, value, mentions);
-        renderedMentionsSignatureRef.current = mentionsSignature;
+        renderValue(editor, value);
 
         const nextSelection = pendingSelectionRef.current;
         if (!nextSelection || document.activeElement !== editor) {
@@ -692,11 +789,140 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
 
         applyEditorSelection(editor, nextSelection);
         pendingSelectionRef.current = null;
-    }, [mentions, value]);
+    }, [mentions, renderValue, value]);
 
     const emitSelectionChange = React.useCallback(() => {
-        onSelectionChange(readSelection());
-    }, [onSelectionChange, readSelection]);
+        const selection = readSelection();
+        const history = historyRef.current;
+        if (history.current.value === readValue()) {
+            if (history.current.selection.start !== selection.start || history.current.selection.end !== selection.end) {
+                history.lastEditKind = null;
+            }
+            history.current.selection = selection;
+        }
+        onSelectionChange(selection);
+    }, [onSelectionChange, readSelection, readValue]);
+
+    const applyBoundarySelection = React.useCallback((anchorOffset: number, edge: 'start' | 'end') => {
+        const editor = editorRef.current;
+        const selection = window.getSelection();
+        if (!editor || !selection) return;
+        const length = readValue().length;
+        const nextAnchorOffset = Math.min(anchorOffset, length);
+        const nextFocusOffset = edge === 'start' ? 0 : length;
+        const hasEditorSelection = selection.anchorNode && selection.focusNode
+            && editor.contains(selection.anchorNode) && editor.contains(selection.focusNode);
+        const isAlreadyAtBoundary = hasEditorSelection
+            && getOffsetFromDomPoint(editor, selection.anchorNode!, selection.anchorOffset) === nextAnchorOffset
+            && getOffsetFromDomPoint(editor, selection.focusNode!, selection.focusOffset) === nextFocusOffset;
+        if (!isAlreadyAtBoundary) {
+            const anchor = getPositionForOffset(editor, nextAnchorOffset);
+            const focus = getPositionForOffset(editor, nextFocusOffset);
+            selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+        }
+        const nextSelection = { start: Math.min(nextAnchorOffset, nextFocusOffset), end: Math.max(nextAnchorOffset, nextFocusOffset) };
+        const previousSelection = historyRef.current.current.selection;
+        if (previousSelection.start !== nextSelection.start || previousSelection.end !== nextSelection.end) {
+            historyRef.current.current.selection = nextSelection;
+            onSelectionChange(nextSelection);
+        }
+    }, [onSelectionChange, readValue]);
+
+    React.useEffect(() => {
+        let selectionFrame = 0;
+        const getEdge = (event: PointerEvent, previousEdge: 'start' | 'end' | null) => {
+            const editor = editorRef.current;
+            if (!editor) return null;
+            const rect = editor.getBoundingClientRect();
+            if (event.clientX < rect.left) {
+                return 'start';
+            }
+            if (event.clientX > rect.right) return 'end';
+            if (event.clientY < rect.top) return previousEdge ?? 'start';
+            if (event.clientY > rect.bottom) return previousEdge ?? 'end';
+            // Keep the edge while the pointer only grazes back across the border.
+            if (previousEdge === 'start' && event.clientX < rect.left + 8) return 'start';
+            if (previousEdge === 'end' && event.clientX > rect.right - 8) return 'end';
+            return null;
+        };
+        const handleMove = (event: PointerEvent) => {
+            const drag = boundaryDragRef.current;
+            if (!drag) return;
+            if ((event.buttons & 1) === 0) {
+                boundaryDragRef.current = null;
+                return;
+            }
+            drag.edge = getEdge(event, drag.edge);
+            if (drag.edge) {
+                // Let the browser finish its pointer selection before clamping the
+                // endpoint. Both updates then happen before the next paint.
+                if (!selectionFrame) {
+                    selectionFrame = requestAnimationFrame(() => {
+                        selectionFrame = 0;
+                        if (drag.edge && boundaryDragRef.current === drag) {
+                            applyBoundarySelection(drag.anchor, drag.edge);
+                        }
+                    });
+                }
+            } else if (selectionFrame) {
+                cancelAnimationFrame(selectionFrame);
+                selectionFrame = 0;
+            }
+        };
+        const handleUp = (event: PointerEvent) => {
+            const drag = boundaryDragRef.current;
+            boundaryDragRef.current = null;
+            if (selectionFrame) cancelAnimationFrame(selectionFrame);
+            selectionFrame = 0;
+            if (!drag) return;
+            const edge = getEdge(event, drag.edge);
+            if (edge) window.setTimeout(() => applyBoundarySelection(drag.anchor, edge), 0);
+        };
+        window.addEventListener('pointermove', handleMove, true);
+        window.addEventListener('pointerup', handleUp, true);
+        const cancelDrag = () => { boundaryDragRef.current = null; };
+        window.addEventListener('pointercancel', cancelDrag, true);
+        window.addEventListener('blur', cancelDrag);
+        return () => {
+            if (selectionFrame) cancelAnimationFrame(selectionFrame);
+            window.removeEventListener('pointermove', handleMove, true);
+            window.removeEventListener('pointerup', handleUp, true);
+            window.removeEventListener('pointercancel', cancelDrag, true);
+            window.removeEventListener('blur', cancelDrag);
+        };
+    }, [applyBoundarySelection]);
+
+    const handlePointerDown = React.useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+        const editor = editorRef.current;
+        if (!editor || readOnly || event.button !== 0 || event.pointerType !== 'mouse'
+            || findMentionElement(event.target as Node, editor)) return;
+        const point = getDomPointFromClientPoint(editor, event.clientX, event.clientY);
+        boundaryDragRef.current = {
+            anchor: point ? getOffsetFromDomPoint(editor, point.node, point.offset) : readSelection().start,
+            edge: null,
+        };
+    }, [readOnly, readSelection]);
+
+    const restoreHistory = React.useCallback((direction: 'undo' | 'redo') => {
+        const history = historyRef.current;
+        const source = direction === 'undo' ? history.undo : history.redo;
+        const target = direction === 'undo' ? history.redo : history.undo;
+        const snapshot = source.pop();
+        if (!snapshot) return;
+        target.push(history.current);
+        history.current = snapshot;
+        history.lastEditKind = null;
+        history.lastEditAt = 0;
+        const editor = editorRef.current;
+        if (editor) {
+            renderValue(editor, snapshot.value);
+            editor.focus();
+            applyEditorSelection(editor, snapshot.selection);
+        }
+        pendingSelectionRef.current = snapshot.selection;
+        updateHasEditorContent(snapshot.value);
+        onChange(snapshot.value, snapshot.selection);
+    }, [onChange, renderValue, updateHasEditorContent]);
 
     const replaceSelection = React.useCallback((insertText: string) => {
         const currentValue = readValue();
@@ -704,16 +930,16 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
         const nextValue = `${currentValue.slice(0, selection.start)}${insertText}${currentValue.slice(selection.end)}`;
         const nextCaret = selection.start + insertText.length;
         const nextSelection = { start: nextCaret, end: nextCaret };
+        recordEdit(nextValue, nextSelection, 'other', selection);
         pendingSelectionRef.current = nextSelection;
         updateHasEditorContent(nextValue);
         if (editorRef.current) {
-            renderEditorContent(editorRef.current, nextValue, mentions);
-            renderedMentionsSignatureRef.current = getMentionsSignature(mentions);
+            renderValue(editorRef.current, nextValue);
             editorRef.current.focus();
             applyEditorSelection(editorRef.current, nextSelection);
         }
         onChange(nextValue, nextSelection);
-    }, [mentions, onChange, readSelection, readValue, updateHasEditorContent]);
+    }, [onChange, readSelection, readValue, recordEdit, renderValue, updateHasEditorContent]);
 
     const applyStructuredDeletion = React.useCallback((key: 'Backspace' | 'Delete') => {
         const currentValue = readValue();
@@ -730,31 +956,56 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
         }
 
         const { nextValue, nextSelection } = deletion;
+        recordEdit(nextValue, nextSelection, 'other', selection);
         pendingSelectionRef.current = nextSelection;
         updateHasEditorContent(nextValue);
         if (editorRef.current) {
-            renderEditorContent(editorRef.current, nextValue, mentions);
-            renderedMentionsSignatureRef.current = getMentionsSignature(mentions);
+            renderValue(editorRef.current, nextValue);
             editorRef.current.focus();
             applyEditorSelection(editorRef.current, nextSelection);
         }
         onChange(nextValue, nextSelection);
         return true;
-    }, [mentions, onChange, readSelection, readValue, updateHasEditorContent]);
+    }, [mentions, onChange, readSelection, readValue, recordEdit, renderValue, updateHasEditorContent]);
 
-    const handleInput = React.useCallback(() => {
+    const handleInput = React.useCallback((event: React.FormEvent<HTMLDivElement>) => {
         if (readOnly || !editorRef.current) {
             return;
         }
 
         const nextValue = extractEditorText(editorRef.current);
         const nextSelection = readEditorSelection(editorRef.current, nextValue);
+        if (isComposingRef.current) {
+            historyRef.current.current = { value: nextValue, selection: nextSelection };
+        } else {
+            const inputType = (event.nativeEvent as InputEvent).inputType;
+            recordEdit(nextValue, nextSelection, inputType === 'insertText' ? 'typing' : 'other', beforeInputSelectionRef.current ?? undefined);
+        }
+        beforeInputSelectionRef.current = null;
         pendingSelectionRef.current = nextSelection;
         updateHasEditorContent(nextValue);
         onChange(nextValue, nextSelection);
-    }, [onChange, readOnly, updateHasEditorContent]);
+    }, [onChange, readOnly, recordEdit, updateHasEditorContent]);
+
+    const handleBeforeInput = React.useCallback((event: React.FormEvent<HTMLDivElement>) => {
+        const inputType = (event.nativeEvent as InputEvent).inputType;
+        if (inputType === 'historyUndo' || inputType === 'historyRedo') {
+            event.preventDefault();
+            restoreHistory(inputType === 'historyUndo' ? 'undo' : 'redo');
+            return;
+        }
+        beforeInputSelectionRef.current = readSelection();
+    }, [readSelection, restoreHistory]);
 
     const handleKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !isComposingRef.current) {
+            const key = event.key.toLowerCase();
+            if (key === 'z' || key === 'y') {
+                event.preventDefault();
+                restoreHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+                return;
+            }
+        }
         const isImeComposing = isComposingRef.current || isImeCompositionKeyEvent(event);
         const currentValue = readValue();
         const selection = readSelection();
@@ -777,31 +1028,52 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
             event.preventDefault();
             replaceSelection('\n');
         }
-    }, [applyStructuredDeletion, onKeyDown, readOnly, readSelection, readValue, replaceSelection]);
+    }, [applyStructuredDeletion, onKeyDown, readOnly, readSelection, readValue, replaceSelection, restoreHistory]);
 
     const handlePaste = React.useCallback((event: React.ClipboardEvent<HTMLDivElement>) => {
-        if (readOnly) {
-            return;
-        }
-
-        const text = event.clipboardData.getData('text/plain');
-        if (!text) {
-            return;
-        }
-
         event.preventDefault();
-        replaceSelection(text.replace(/\r\n?/g, '\n'));
+        if (readOnly) return;
+        const text = event.clipboardData.getData('text/plain')
+            || getPlainTextFromHtml(event.clipboardData.getData('text/html'));
+        if (text) replaceSelection(text.replace(/\r\n?/g, '\n'));
     }, [readOnly, replaceSelection]);
 
+    const handleCopy = React.useCallback((event: React.ClipboardEvent<HTMLDivElement>) => {
+        const selection = readSelection();
+        if (selection.start === selection.end) return;
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', readValue().slice(selection.start, selection.end));
+    }, [readSelection, readValue]);
+
+    const handleCut = React.useCallback((event: React.ClipboardEvent<HTMLDivElement>) => {
+        const selection = readSelection();
+        if (selection.start === selection.end) return;
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', readValue().slice(selection.start, selection.end));
+        if (!readOnly) replaceSelection('');
+    }, [readOnly, readSelection, readValue, replaceSelection]);
+
     const handleCompositionStart = React.useCallback(() => {
+        compositionStartRef.current = { value: readValue(), selection: readSelection() };
+        historyRef.current.lastEditKind = null;
         isComposingRef.current = true;
         onCompositionStart();
-    }, [onCompositionStart]);
+    }, [onCompositionStart, readSelection, readValue]);
 
     const handleCompositionEnd = React.useCallback((event: React.CompositionEvent<HTMLDivElement>) => {
         isComposingRef.current = false;
         const currentValue = readValue();
         const selection = readSelection();
+        const start = compositionStartRef.current;
+        compositionStartRef.current = null;
+        if (start && start.value !== currentValue) {
+            const history = historyRef.current;
+            history.undo.push(start);
+            if (history.undo.length > EDITOR_HISTORY_LIMIT) history.undo.shift();
+            history.redo = [];
+            history.current = { value: currentValue, selection };
+            history.lastEditKind = null;
+        }
         pendingSelectionRef.current = selection;
         updateHasEditorContent(currentValue);
         onCompositionEnd(event, { value: currentValue, selection });
@@ -828,7 +1100,10 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
 
     const handleDragOver = React.useCallback((event: React.DragEvent<HTMLDivElement>) => {
         const editor = editorRef.current;
-        if (readOnly || !draggingMentionRef.current || !editor) {
+        if (readOnly || !editor) return;
+        if (!draggingMentionRef.current) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
             return;
         }
 
@@ -848,7 +1123,20 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
         const draggingMention = draggingMentionRef.current;
         draggingMentionRef.current = null;
 
-        if (readOnly || !editor || !draggingMention) {
+        if (readOnly || !editor) {
+            event.preventDefault();
+            return;
+        }
+
+        if (!draggingMention) {
+            event.preventDefault();
+            const text = event.dataTransfer.getData('text/plain')
+                || getPlainTextFromHtml(event.dataTransfer.getData('text/html'));
+            const point = getDomPointFromClientPoint(editor, event.clientX, event.clientY);
+            if (!text || !point) return;
+            const caretOffset = getOffsetFromDomPoint(editor, point.node, point.offset);
+            applyEditorSelection(editor, { start: caretOffset, end: caretOffset });
+            replaceSelection(text.replace(/\r\n?/g, '\n'));
             return;
         }
 
@@ -878,14 +1166,14 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
         const nextCaret = insertion.tokenStart + draggingMention.token.length;
         const nextSelection = { start: nextCaret, end: nextCaret };
 
+        recordEdit(nextValue, nextSelection, 'other', readSelection());
         pendingSelectionRef.current = nextSelection;
         updateHasEditorContent(nextValue);
-        renderEditorContent(editor, nextValue, mentions);
-        renderedMentionsSignatureRef.current = getMentionsSignature(mentions);
+        renderValue(editor, nextValue);
         editor.focus();
         applyEditorSelection(editor, nextSelection);
         onChange(nextValue, nextSelection);
-    }, [mentions, onChange, readOnly, updateHasEditorContent]);
+    }, [onChange, readOnly, readSelection, recordEdit, renderValue, replaceSelection, updateHasEditorContent]);
 
     const handleDragEnd = React.useCallback(() => {
         draggingMentionRef.current = null;
@@ -907,6 +1195,8 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
                 aria-multiline="true"
                 aria-label={ariaLabel}
                 tabIndex={readOnly ? -1 : 0}
+                onPointerDown={handlePointerDown}
+                onBeforeInput={handleBeforeInput}
                 onInput={handleInput}
                 onKeyDown={handleKeyDown}
                 onKeyUp={emitSelectionChange}
@@ -914,6 +1204,8 @@ export const GeneratorPromptMentionEditor = React.forwardRef<PromptMentionEditor
                 onClick={emitSelectionChange}
                 onFocus={emitSelectionChange}
                 onPaste={handlePaste}
+                onCopy={handleCopy}
+                onCut={handleCut}
                 onDragStart={handleDragStart}
                 onDragOver={handleDragOver}
                 onDrop={handleDrop}

@@ -1,6 +1,7 @@
 import { DEFAULT_AI_BASE_URL } from './network-policy';
+import { LOCAL_IMAGE_MODELS } from './local-image-models';
 
-export type AiProviderId = 'bltcy' | 'magicapi' | 'jiekou' | 'vapi' | 'mkeai' | 'laomandi';
+export type AiProviderId = 'bltcy' | 'magicapi' | 'jiekou' | 'vapi' | 'mkeai' | 'laomandi' | 'qwen-local';
 
 export type AiProviderBaseUrlOption = {
   label: string;
@@ -94,10 +95,8 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderDefinition> = {
       image: [
         'gemini-3-pro-image-preview',
         'gemini-3.1-flash-image-preview',
-        'doubao-seedream-5-0-260128',
-        'grok-4-2-image',
-        'gpt-image-2',
-        'gpt-image-2-pro',
+        'gpt-image-2.6-flare',
+        'gpt-image-2.6-sunburst',
         'gpt-image-2.5-sunburst',
         'gpt-image-2.5-flare',
       ],
@@ -233,12 +232,23 @@ export const AI_PROVIDERS: Record<AiProviderId, AiProviderDefinition> = {
       video: ['doubao-seedance-2-0-260128'],
     },
   },
+  'qwen-local': {
+    id: 'qwen-local',
+    label: '本机生图模型',
+    description: '本机开源模型',
+    defaultBaseUrl: 'http://127.0.0.1:18234',
+    allowedPublicPatterns: [],
+    apiKeyEnv: 'LOCAL_IMAGE_API_KEY',
+    baseUrlEnv: 'LOCAL_IMAGE_SERVICE_URL',
+    capabilities: { chat: false, image: true, video: false },
+    models: { chat: [], image: LOCAL_IMAGE_MODELS.map((model) => model.id), video: [] },
+  },
 };
 
 export const AI_PROVIDER_OPTIONS = Object.values(AI_PROVIDERS);
 
 export function isAiProviderId(value: unknown): value is AiProviderId {
-  return value === 'bltcy' || value === 'magicapi' || value === 'jiekou' || value === 'vapi' || value === 'mkeai' || value === 'laomandi';
+  return value === 'bltcy' || value === 'magicapi' || value === 'jiekou' || value === 'vapi' || value === 'mkeai' || value === 'laomandi' || value === 'qwen-local';
 }
 
 export function normalizeAiProviderId(value: unknown): AiProviderId {
@@ -267,6 +277,10 @@ export function isMkeaiProvider(providerId: unknown): boolean {
 
 export function isLaomandiProvider(providerId: unknown): boolean {
   return normalizeAiProviderId(providerId) === 'laomandi';
+}
+
+export function isLocalImageProvider(providerId: unknown): boolean {
+  return normalizeAiProviderId(providerId) === 'qwen-local';
 }
 
 export function getProviderImageModels(providerId: unknown): string[] {

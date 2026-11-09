@@ -78,7 +78,7 @@ export type GenerationHealthState = {
     firstRetryableErrorAt?: number;
 };
 
-export type ElementExportFormat = 'png' | 'jpg' | 'svg' | 'original';
+export type ElementExportFormat = import('@/components/lovart/canvas-types').CanvasElementExportFormat;
 
 // ── File Picker Types ────────────────────────────────────────
 

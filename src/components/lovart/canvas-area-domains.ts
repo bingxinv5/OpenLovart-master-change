@@ -6,7 +6,7 @@
  */
 
 import type { RefObject } from 'react';
-import type { CanvasConnectorPort, CanvasElement, CanvasElementExportFormat } from './canvas-types';
+import type { CanvasConnectorPort, CanvasElement, CanvasElementExportFormat, CanvasMediaSaveMode } from './canvas-types';
 import type { CanvasElementPatchAttrs } from './canvas-element-patch';
 import type { CanvasVisualViewport } from './floating-panel-position';
 import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
@@ -149,7 +149,7 @@ export interface EditingToolsDomainPort {
  * Export & Share Operations Domain
  */
 export interface ExportDomainPort {
-    onDownloadElement?: (element: CanvasElement, format?: CanvasElementExportFormat) => void;
+    onDownloadElement?: (element: CanvasElement, format?: CanvasElementExportFormat, mode?: CanvasMediaSaveMode) => void;
     onSendSelectionToChat?: (ids: string[]) => void;
 }
 

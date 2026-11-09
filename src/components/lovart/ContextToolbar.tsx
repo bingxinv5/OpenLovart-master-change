@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Download, Trash2, Wand2, Copy, X, Send, Eye, EyeOff, Lock, Unlock, Wrench, LayoutGrid, Check, LibraryBig, BookmarkPlus, Maximize2 } from 'lucide-react';
-import type { CanvasElement, CanvasElementExportFormat } from './canvas-types';
+import type { CanvasElement, CanvasElementExportFormat, CanvasMediaSaveMode } from './canvas-types';
 import { ExportMenu } from './ExportMenu';
+import { getAuxiliaryExportElement, getRequestedSizeExportLabel } from './export-format-options';
 import { WorkbenchImage } from './WorkbenchImage';
 import { getCanvasImageTool } from '@/lib/canvas-tools';
 import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
@@ -40,7 +41,7 @@ interface ContextToolbarProps {
     storyboardAutoAdvanceEnabled?: boolean;
     onDelete: (id: string) => void;
     onCopy?: (element: CanvasElement) => void;
-    onDownload?: (element: CanvasElement, format?: CanvasElementExportFormat) => void;
+    onDownload?: (element: CanvasElement, format?: CanvasElementExportFormat, mode?: CanvasMediaSaveMode) => void;
     projectReferenceImages?: ProjectReferenceImageItem[];
     onUseProjectReferenceImage?: (id: string) => void;
     onSaveAsProjectReference?: (element: CanvasElement) => void;
@@ -185,8 +186,13 @@ function ContextToolbarContent({ element, onUpdate, onStoryboardSaved, storyboar
         onCopy?.(element);
     };
 
-    const handleDownload = (format: CanvasElementExportFormat = 'original') => {
-        onDownload?.(element, format);
+    const handleDownload = (format: CanvasElementExportFormat = 'original', mode: CanvasMediaSaveMode = 'download') => {
+        onDownload?.(element, format, mode);
+        setShowDownloadMenu(false);
+    };
+    const handleDownloadAuxiliary = (index: number) => {
+        const auxiliary = getAuxiliaryExportElement(element, index);
+        if (auxiliary) onDownload?.(auxiliary, 'original', 'download');
         setShowDownloadMenu(false);
     };
 
@@ -373,6 +379,7 @@ function ContextToolbarContent({ element, onUpdate, onStoryboardSaved, storyboar
                 {showEditInput && (
                     <div
                         data-testid="context-ai-edit-panel"
+                        data-popover-menu
                         className={`${editInputPositionClassName} pointer-events-auto absolute left-1/2 -translate-x-1/2 w-[22rem] workbench-panel-elevated rounded-xl z-50 p-3`}
                         onMouseDown={(e) => e.stopPropagation()}
                     >
@@ -549,6 +556,7 @@ function ContextToolbarContent({ element, onUpdate, onStoryboardSaved, storyboar
                             {showReferenceMenu && (
                                 <div
                                     data-testid="context-reference-menu"
+                                    data-popover-menu
                                     className="pointer-events-auto popover-enter absolute top-full mt-2 left-0 w-[300px] whitespace-normal workbench-panel-elevated rounded-xl z-50"
                                     onMouseDown={(e) => e.stopPropagation()}
                                     onClick={(e) => e.stopPropagation()}
@@ -657,7 +665,8 @@ function ContextToolbarContent({ element, onUpdate, onStoryboardSaved, storyboar
                             {showToolsMenu && (
                                 <div
                                     data-testid="context-image-tools-menu"
-                                    className="pointer-events-auto popover-enter absolute top-full mt-2 right-0 w-64 whitespace-normal workbench-panel-elevated rounded-[16px] z-50"
+                                    data-popover-menu
+                                    className="pointer-events-auto popover-enter absolute top-full mt-2 left-0 w-64 whitespace-normal workbench-panel-elevated rounded-[16px] z-50"
                                     onMouseDown={(e) => e.stopPropagation()}
                                     onClick={(e) => e.stopPropagation()}
                                 >
@@ -699,7 +708,8 @@ function ContextToolbarContent({ element, onUpdate, onStoryboardSaved, storyboar
                             {showStoryboardMenu && (
                                 <div
                                     data-testid="context-storyboard-menu"
-                                    className="pointer-events-auto popover-enter absolute top-full right-0 z-50 mt-2 w-[320px] whitespace-normal workbench-panel-elevated rounded-2xl"
+                                    data-popover-menu
+                                    className="pointer-events-auto popover-enter absolute top-full left-0 z-50 mt-2 w-[320px] whitespace-normal workbench-panel-elevated rounded-2xl"
                                     onMouseDown={(e) => e.stopPropagation()}
                                     onClick={(e) => e.stopPropagation()}
                                 >
@@ -801,8 +811,10 @@ function ContextToolbarContent({ element, onUpdate, onStoryboardSaved, storyboar
                                 <Download size={16} />
                             </button>
                             {canOpenExportMenu && showDownloadMenu && (
-                                <div data-testid="context-download-menu" className="absolute top-full left-1/2 z-50 mt-2 -translate-x-1/2">
-                                    <ExportMenu kind={exportMenuKind} onSelect={handleDownload} />
+                                <div data-testid="context-download-menu" data-popover-menu className="absolute top-full left-1/2 z-50 mt-2 -translate-x-1/2">
+                                    <ExportMenu kind={exportMenuKind} onSelect={handleDownload} onClose={() => setShowDownloadMenu(false)}
+                                        requestedSizeLabel={getRequestedSizeExportLabel(element)}
+                                        auxiliaryCount={element.mediaAuxiliary?.length} onSelectAuxiliary={handleDownloadAuxiliary} />
                                 </div>
                             )}
                         </div>
@@ -962,8 +974,10 @@ function ContextToolbarContent({ element, onUpdate, onStoryboardSaved, storyboar
                             <Download size={17} />
                         </button>
                         {canOpenExportMenu && showDownloadMenu && (
-                            <div data-testid="context-download-menu" className="absolute top-full left-1/2 z-50 mt-2 -translate-x-1/2">
-                                <ExportMenu kind={exportMenuKind} onSelect={handleDownload} />
+                            <div data-testid="context-download-menu" data-popover-menu className="absolute top-full left-1/2 z-50 mt-2 -translate-x-1/2">
+                                <ExportMenu kind={exportMenuKind} onSelect={handleDownload} onClose={() => setShowDownloadMenu(false)}
+                                    requestedSizeLabel={getRequestedSizeExportLabel(element)}
+                                    auxiliaryCount={element.mediaAuxiliary?.length} onSelectAuxiliary={handleDownloadAuxiliary} />
                             </div>
                         )}
                     </div>

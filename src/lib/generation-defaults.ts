@@ -28,6 +28,7 @@ import {
 import { getApiSettings, subscribeApiSettingsChange } from './api-settings';
 import type { AiProviderId } from './ai-providers';
 import type { ImageGenerationRequest, VideoGenerationRequest } from './ai-client';
+import { isGeekNowImage26Model, normalizeImageOutputSettings } from './geeknow-image';
 
 // ── Re-export canonical types from workbench-settings ───────
 
@@ -52,12 +53,18 @@ export function resolveImageRequest<T extends ImageGenerationRequest>(
     request: T,
 ): T & Required<Pick<T, 'model' | 'aspectRatio' | 'imageSize' | 'quality'>> {
     const defaults = getImageGenerationDefaults();
+    const model = request.model || defaults.model;
     return {
         ...request,
-        model: request.model || defaults.model,
+        model,
         aspectRatio: request.aspectRatio || defaults.aspectRatio,
         imageSize: request.imageSize || defaults.imageSize,
         quality: request.quality || defaults.quality,
+        ...(isGeekNowImage26Model(model) ? normalizeImageOutputSettings({
+            outputFormat: request.outputFormat ?? defaults.outputFormat,
+            frameCount: request.frameCount ?? defaults.frameCount,
+            frameDurationMs: request.frameDurationMs ?? defaults.frameDurationMs,
+        }) : {}),
     } as T & Required<Pick<T, 'model' | 'aspectRatio' | 'imageSize' | 'quality'>>;
 }
 

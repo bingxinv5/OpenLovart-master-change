@@ -1,4 +1,5 @@
-﻿"use client";
+"use client";
+import type { ImageOutputSettings } from '@/lib/geeknow-image';
 
 import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } from 'react';
 import { useUser } from '@/lib/mock-clerk';
@@ -105,17 +106,18 @@ import {
     saveBlobToLocalFile,
     dataUrlToBlob,
     formatBytes,
-    convertImageBlobToRasterBlob,
-    buildSvgExportBlob,
+    prepareImageExport,
     makeGeneratedFilename,
 } from './canvas-export-utils';
 import {
     cloneCanvasElement,
 } from './canvas-element-naming';
 import { fetchRemoteBlob } from '@/lib/blob-utils';
+import { parseRequestedImageDimensions } from '@/lib/image-file-format';
 import {
     buildCenteredElementBounds,
     calculateCanvasCenter,
+    findGeneratorPlacementBounds,
     buildAutoGroupFrame as _buildAutoGroupFrame,
     resolveElementReferenceImages as _resolveElementReferenceImages,
     resolveElementFrameImages as _resolveElementFrameImages,
@@ -757,7 +759,7 @@ function LovartCanvasContent() {
         sideDockOffset,
     });
 
-    const handleGeneratorSubmittingChange = useCallback((elementId: string, submitting: boolean, liveParams?: { prompt?: string; model?: string; aspectRatio?: string; imageSize?: string; quality?: string; duration?: string; generateCount?: number; resolution?: string }, completion?: { outcome: 'succeeded' | 'failed' | 'interrupted' }) => {
+    const handleGeneratorSubmittingChange = useCallback((elementId: string, submitting: boolean, liveParams?: ImageOutputSettings & { prompt?: string; model?: string; aspectRatio?: string; imageSize?: string; quality?: string; duration?: string; generateCount?: number; resolution?: string }, completion?: { outcome: 'succeeded' | 'failed' | 'interrupted' }) => {
         setGeneratorSubmittingMap((prev) => updateGeneratorSubmittingMap(prev, elementId, submitting));
         const pid = currentProjectIdRef.current;
         if (!pid) return;
@@ -778,7 +780,7 @@ function LovartCanvasContent() {
                 // 避免 usePersistGeneratorValue 异步延迟导致 savedPrompt 是旧值。
                 // 这样在 finalizeGeneratedImageElement 用 ...item 展开时，
                 // 图片元素上的 savedPrompt 始终为实际生成所用的提示词。
-                if (actualPrompt !== el.savedPrompt || actualModel !== el.selectedModel || actualAspectRatio !== el.selectedAspectRatio || actualImageSize !== (el.selectedImageSize || '') || actualQuality !== (el.selectedImageQuality || 'auto') || actualDuration !== (el.selectedDuration || '') || actualResolution !== (el.selectedResolution || '') || actualGenerateCount !== (el.selectedGenerateCount || 1)) {
+                if (actualPrompt !== el.savedPrompt || actualModel !== el.selectedModel || actualAspectRatio !== el.selectedAspectRatio || actualImageSize !== (el.selectedImageSize || '') || actualQuality !== (el.selectedImageQuality || 'auto') || actualDuration !== (el.selectedDuration || '') || actualResolution !== (el.selectedResolution || '') || actualGenerateCount !== (el.selectedGenerateCount || 1) || liveParams?.outputFormat !== undefined || !!el.mediaWarning) {
                     const synced = {
                         ...el,
                         savedPrompt: actualPrompt,
@@ -786,6 +788,10 @@ function LovartCanvasContent() {
                         selectedAspectRatio: actualAspectRatio,
                         selectedImageSize: actualImageSize || undefined,
                         selectedImageQuality: actualQuality,
+                        selectedOutputFormat: liveParams?.outputFormat ?? el.selectedOutputFormat,
+                        selectedFrameCount: liveParams?.frameCount ?? el.selectedFrameCount,
+                        selectedFrameDurationMs: liveParams?.frameDurationMs ?? el.selectedFrameDurationMs,
+                        mediaWarning: undefined,
                         selectedDuration: actualDuration || undefined,
                         selectedResolution: actualResolution || undefined,
                         selectedGenerateCount: actualGenerateCount,
@@ -804,6 +810,9 @@ function LovartCanvasContent() {
                     aspectRatio: actualAspectRatio,
                     imageSize: liveParams?.imageSize || '4K',
                     quality: actualQuality,
+                    outputFormat: liveParams?.outputFormat ?? el.selectedOutputFormat,
+                    frameCount: liveParams?.frameCount ?? el.selectedFrameCount,
+                    frameDurationMs: liveParams?.frameDurationMs ?? el.selectedFrameDurationMs,
                     generateCount: actualGenerateCount,
                     taskType,
                     duration: liveParams?.duration,
@@ -1449,10 +1458,22 @@ function LovartCanvasContent() {
     }, [getPlacementPosition, addAndFocusElement]);
 
     const handleOpenImageGenerator = useCallback(() => {
-        const center = getPlacementPosition();
-        const newElement = buildGeneratorElement('image-generator', buildCenteredElementBounds(center, 400, 400));
-        addAndFocusElement(newElement);
-    }, [getPlacementPosition, addAndFocusElement, buildGeneratorElement]);
+        const canvas = document.querySelector<HTMLElement>('[data-testid="canvas-area"]');
+        const viewportSize = canvas?.getBoundingClientRect();
+        const newElement = buildGeneratorElement('image-generator', { x: 0, y: 0, width: 400, height: 400 });
+        const bounds = findGeneratorPlacementBounds({ elements: Array.from(elementsMapRef.current.values()),
+            viewport: { ...visualViewportRef.current, width: viewportSize?.width || window.innerWidth, height: viewportSize?.height || window.innerHeight },
+            width: newElement.width || 400, height: newElement.height || 400 });
+        const view = visualViewportRef.current;
+        const viewportWidth = viewportSize?.width || window.innerWidth;
+        const viewportHeight = viewportSize?.height || window.innerHeight;
+        if (bounds.x * view.scale + view.pan.x < 64 || (bounds.x + bounds.width) * view.scale + view.pan.x > viewportWidth - 32
+            || bounds.y * view.scale + view.pan.y < 64 || (bounds.y + bounds.height) * view.scale + view.pan.y > viewportHeight - 32) {
+            setPan({ x: viewportWidth / 2 - (bounds.x + bounds.width / 2) * view.scale,
+                y: viewportHeight / 2 - (bounds.y + bounds.height / 2) * view.scale });
+        }
+        addAndFocusElement({ ...newElement, ...bounds });
+    }, [addAndFocusElement, buildGeneratorElement, elementsMapRef, setPan]);
 
     useEffect(() => {
         openImageGeneratorRef.current = handleOpenImageGenerator;
@@ -1677,14 +1698,14 @@ function LovartCanvasContent() {
     }, [addAndSelectElement, showToast]);
 
     // 下载元素
-    const handleDownloadElement = useCallback(async (element: CanvasElement, format: ElementExportFormat = 'original') => {
+    const handleDownloadElement = useCallback(async (element: CanvasElement, format: ElementExportFormat = 'original', mode: 'download' | 'save-as' = 'download') => {
         if (!element.content) {
             showToast('该元素没有可下载的内容', 'error');
             return;
         }
 
         const isImageElement = element.type === 'image';
-        const exportFormat = isImageElement && format === 'original' ? 'png' : format;
+        const exportFormat = format;
         showToast('正在下载...', 'info');
         const ext = element.type === 'video'
             ? 'mp4'
@@ -1693,7 +1714,7 @@ function LovartCanvasContent() {
                 : exportFormat === 'svg'
                     ? 'svg'
                     : 'png';
-        const filename = `lovart-${element.type}-${Date.now()}.${ext}`;
+        let filename = `lovart-${element.type}-${Date.now()}.${ext}`;
 
         try {
             let blob = await resolveCanvasContentBlob(element.content, filename);
@@ -1704,18 +1725,14 @@ function LovartCanvasContent() {
             }
 
             if (isImageElement) {
-                if (exportFormat === 'png') {
-                    blob = blob.type.includes('png') ? blob : await convertImageBlobToRasterBlob(blob, 'image/png');
-                } else if (exportFormat === 'jpg') {
-                    blob = await convertImageBlobToRasterBlob(blob, 'image/jpeg');
-                } else if (exportFormat === 'svg') {
-                    blob = await buildSvgExportBlob(blob);
-                }
+                const prepared = await prepareImageExport(blob, exportFormat, parseRequestedImageDimensions(element.selectedImageSize));
+                blob = prepared.blob;
+                filename = filename.replace(/\.[^.]+$/, '.' + prepared.extension);
             }
 
-            const saveMode = await saveBlobToLocalFile(blob, filename);
+            const saveMode = await saveBlobToLocalFile(blob, filename, mode);
             if (saveMode === 'cancelled') {
-                showToast('已取消保存', 'info');
+                showToast('已取消另存为，可选择格式直接下载', 'info');
                 return;
             }
             showToast(saveMode === 'picker' ? '已保存到本地硬盘' : '下载成功', 'success');

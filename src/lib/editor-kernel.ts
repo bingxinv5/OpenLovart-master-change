@@ -88,6 +88,12 @@ export interface IImageStore {
     saveImage(dataUrl: string, id?: string): Promise<string>;
     /** Save a raw Blob to the store, returns imgref:// reference */
     saveImageBlob(blob: Blob, id?: string): Promise<string>;
+    /** Inspect animation facts without expanding frames; remote GIFs become cached local refs. */
+    getImageAnimationSource(content: string): Promise<import('./image-store').ImageAnimationSource | null>;
+    /** Static preview pixels; never substitutes the source used by original-file export. */
+    getImageStaticPreview(content: string, displayPixels: number): Promise<{ url: string; resolvedLevel: number | null } | null>;
+    acquireImageStaticPreview(content: string, displayPixels: number): Promise<import('./image-store').ImagePreviewResource | null>;
+    acquireOriginalImagePreview(content: string): Promise<import('./image-store').ImagePreviewResource | null>;
     /** Get a Blob URL with LOD selection based on display size */
     getImageBlobUrlWithLOD(content: string, displayPixels: number): Promise<string | null>;
     /** Get a Blob URL and the actual resolved LOD level used for that request */
@@ -173,6 +179,12 @@ export {
   makeRef,
   saveImage,
   saveImageBlob,
+  getImageAnimationSource,
+  getImageStaticPreview,
+  acquireImageStaticPreview,
+  acquireOriginalImagePreview,
+  type ImagePreviewResource,
+  type ImageAnimationSource,
   getImageBlobUrl,
   getImageBlobUrlWithLOD,
     getImageBlobUrlWithLODResolution,

@@ -1,5 +1,6 @@
 "use client";
 
+import { isGeekNowImage26Model, resolveGeekNowImageSize, resolveGeekNowImageQuality, normalizeImageOutputSettings, type ImageOutputSettings, type ImageGenerationQuality } from '@/lib/geeknow-image';
 import { ensureImageRef } from '@/lib/editor-kernel';
 import {
     getMaxReferenceImagesForImageModel,
@@ -15,10 +16,10 @@ import { createLocalCollection } from '@/lib/typed-local-collection';
 export type ImageHistoryModel = ImageDefaultModel;
 export type ImageHistoryAspectRatio = 'auto' | '1:1' | '4:3' | '3:4' | '16:9' | '9:16' | '2:3' | '3:2' | '4:5' | '5:4' | '21:9' | '9:21';
 export type ImageHistorySize = string;
-export type ImageHistoryQuality = 'auto' | 'low' | 'medium' | 'high';
+export type ImageHistoryQuality = ImageGenerationQuality;
 export type ImageHistoryGenerateCount = 1 | 2 | 3 | 4;
 
-export interface ImageGenerationHistoryItem {
+export interface ImageGenerationHistoryItem extends ImageOutputSettings {
     id: string;
     prompt: string;
     model: ImageHistoryModel;
@@ -45,7 +46,7 @@ export interface FavoriteReferenceImageItem {
     lastUsedAt: number;
 }
 
-export interface ImageGenerationHistoryDraft {
+export interface ImageGenerationHistoryDraft extends ImageOutputSettings {
     prompt: string;
     model: ImageHistoryModel;
     aspectRatio: ImageHistoryAspectRatio;
@@ -124,6 +125,9 @@ function areHistoryItemsEqual(left: ImageGenerationHistoryItem[], right: ImageGe
             || leftItem.aspectRatio !== rightItem.aspectRatio
             || leftItem.imageSize !== rightItem.imageSize
             || leftItem.quality !== rightItem.quality
+            || leftItem.outputFormat !== rightItem.outputFormat
+            || leftItem.frameCount !== rightItem.frameCount
+            || leftItem.frameDurationMs !== rightItem.frameDurationMs
             || leftItem.generateCount !== rightItem.generateCount
             || leftItem.createdAt !== rightItem.createdAt
             || !areStringArraysEqual(leftItem.referenceImages, rightItem.referenceImages)
@@ -176,12 +180,12 @@ function sanitizeHistoryItem(value: unknown): ImageGenerationHistoryItem | null 
         || value.aspectRatio === '21:9'
         ? value.aspectRatio
         : '21:9';
-    const imageSize = isOpenAiGptImageModel(model)
+    const imageSize = isGeekNowImage26Model(model) ? resolveGeekNowImageSize(value.imageSize, aspectRatio) : isOpenAiGptImageModel(model)
         ? resolveOpenAiGptImageSize(value.imageSize, aspectRatio)
         : isStandardImageSize(value.imageSize)
             ? value.imageSize
             : '4K';
-    const quality = isOpenAiGptImageModel(model)
+    const quality = isGeekNowImage26Model(model) ? resolveGeekNowImageQuality(value.quality) : isOpenAiGptImageModel(model)
         ? resolveOpenAiGptImageQuality(value.quality)
         : 'auto';
     const generateCount = value.generateCount === 1 || value.generateCount === 2 || value.generateCount === 3 || value.generateCount === 4 ? value.generateCount : 1;
@@ -201,6 +205,7 @@ function sanitizeHistoryItem(value: unknown): ImageGenerationHistoryItem | null 
                 : aspectRatio,
         imageSize,
         quality,
+        ...(isGeekNowImage26Model(model) ? normalizeImageOutputSettings(value) : {}),
         generateCount,
         referenceImages,
         createdAt: typeof value.createdAt === 'number' && Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
@@ -288,6 +293,9 @@ export async function appendImageGenerationHistory(draft: ImageGenerationHistory
         aspectRatio: draft.aspectRatio,
         imageSize: draft.imageSize,
         quality: draft.quality,
+        outputFormat: draft.outputFormat,
+        frameCount: draft.frameCount,
+        frameDurationMs: draft.frameDurationMs,
         generateCount: draft.generateCount,
         referenceImages: draft.referenceImages ?? [],
         createdAt: Date.now(),
@@ -306,6 +314,9 @@ export async function appendImageGenerationHistory(draft: ImageGenerationHistory
             && item.aspectRatio === nextItem.aspectRatio
             && item.imageSize === nextItem.imageSize
                 && item.quality === nextItem.quality
+            && item.outputFormat === nextItem.outputFormat
+            && item.frameCount === nextItem.frameCount
+            && item.frameDurationMs === nextItem.frameDurationMs
             && item.generateCount === nextItem.generateCount);
     });
     const nextHistory = [nextItem, ...deduped].slice(0, MAX_ITEMS);

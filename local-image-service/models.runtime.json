@@ -1,0 +1,19 @@
+{
+  "qwen-image-2.1-q4": {
+    "adapter": "sd-cpp",
+    "executable": ".runtime/qwen21-eval/runtime-cuda/sd-server.exe",
+    "diffusion": ".runtime/qwen21-eval/models/diffusion/qwen_image_2.1-Q4_K.gguf",
+    "textEncoder": ".runtime/qwen21-eval/models/text_encoder/Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+    "vision": ".runtime/qwen21-eval/models/text_encoder/mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+    "vae": ".runtime/qwen21-eval/models/vae/qwen_image_2.1_vae_bf16.safetensors",
+    "backend": "CUDA0",
+    "vramReserveGiB": 1,
+    "offloadToCpu": true,
+    "flashAttention": true,
+    "vaeTiling": true,
+    "streamLayers": false,
+    "sampleSteps": 20,
+    "samplingMethod": "euler",
+    "guidanceScale": 6
+  }
+}

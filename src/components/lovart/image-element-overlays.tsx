@@ -22,6 +22,11 @@ export function ImageElementOverlays({
 }: ImageElementOverlaysProps) {
     return (
         <>
+            {el.mediaWarning && (
+                <div role="status" data-testid="image-result-warning" className="pointer-events-none absolute inset-x-2 bottom-2 z-30 rounded-lg bg-amber-50/95 px-2 py-1 text-[10px] text-amber-800" title={el.mediaWarning}>
+                    {el.mediaWarning}
+                </div>
+            )}
             {shouldShowStoryboardBadge && (
                 <div className="pointer-events-none absolute right-2 top-2 z-20">
                     <div className={`rounded-full border px-2 py-1 text-[10px] font-semibold shadow-sm backdrop-blur-sm ${storyboardBadgeMeta.className}`}>
@@ -34,7 +39,7 @@ export function ImageElementOverlays({
                     <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/40 to-transparent" />
                     <div className="relative flex items-start px-3 pt-2.5">
                         <div className="flex flex-col gap-1.5">
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                                 <span className="rounded bg-white/20 px-1.5 py-px text-[10px] font-bold tracking-wide text-white backdrop-blur-sm">AI</span>
                                 {buildImageMetaChips(el).map((chip, i) => (
                                     <span key={`${el.id}-${chip}`} className="text-[10px] text-white/75">
@@ -63,7 +68,7 @@ export function ImageElementOverlays({
             )}
             {isSelected && el.savedPrompt?.trim() && (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20">
-                    <div className="bg-gradient-to-t from-black/50 to-transparent px-3 pb-3 pt-8">
+                    <div className={`bg-gradient-to-t from-black/50 to-transparent px-3 pt-8 ${el.mediaWarning ? 'pb-14' : 'pb-3'}`}>
                         <div className="line-clamp-2 text-[11px] leading-[1.6] text-white/85 drop-shadow-sm">{el.savedPrompt}</div>
                     </div>
                 </div>

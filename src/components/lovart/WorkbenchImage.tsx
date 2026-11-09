@@ -12,6 +12,8 @@ import {
     getPriorityFinalRequestPixels,
     shouldRequestFinalLod,
 } from '@/lib/lod-request-utils';
+import type { ImageAnimationPlayback } from '@/lib/image-animation-playback';
+import { AnimatedWorkbenchImage, useImageAnimationSource } from './AnimatedWorkbenchImage';
 
 type LoadState = 'loading' | 'ready' | 'error';
 
@@ -92,9 +94,19 @@ export interface WorkbenchImageProps extends Omit<React.ImgHTMLAttributes<HTMLIm
     showSurface?: boolean;
     surfaceMode?: 'checker' | 'light' | 'dark';
     onLoadStateChange?: (state: LoadState) => void;
+    mimeType?: string;
+    animationPlayback?: ImageAnimationPlayback;
+    animationPriority?: number;
 }
 
-export function WorkbenchImage({
+export function WorkbenchImage(props: WorkbenchImageProps) {
+    const animation = useImageAnimationSource(props.content, props.mimeType);
+    return animation.source
+        ? <AnimatedWorkbenchImage {...props} source={animation.source} />
+        : <WorkbenchImageLayers {...props} sourcePending={!animation.ready} content={animation.ready ? props.content : undefined} />;
+}
+
+function WorkbenchImageLayers({
     content,
     debugId,
     resolvedSrc,
@@ -110,12 +122,16 @@ export function WorkbenchImage({
     showSurface = true,
     surfaceMode = 'checker',
     onLoadStateChange,
+    sourcePending,
+    mimeType: _mimeType,
+    animationPlayback: _animationPlayback,
+    animationPriority: _animationPriority,
     alt,
     onLoad: externalOnLoad,
     onError: externalOnError,
     style: externalStyle,
     ...imgProps
-}: WorkbenchImageProps) {
+}: WorkbenchImageProps & { sourcePending: boolean }) {
     const containerRef = useRef<HTMLDivElement>(null);
     const primaryImageRef = useRef<HTMLImageElement>(null);
     const pendingImageRef = useRef<HTMLImageElement>(null);
@@ -402,6 +418,7 @@ export function WorkbenchImage({
             clearTimer(promotionTimerRef);
 
             if (!content) {
+                if (sourcePending) { setLoadState('loading'); return; }
                 if (!cancelled) {
                     setActiveLayer(null);
                     setPendingLayer(null);
@@ -477,7 +494,7 @@ export function WorkbenchImage({
             cancelled = true;
             clearTimer(promotionTimerRef);
         };
-    }, [commitResolvedLayer, content, finalRequestPixels, forceOriginal, loadRequestPixels, preferredResolvedSrc, setLoadState]);
+    }, [commitResolvedLayer, content, finalRequestPixels, forceOriginal, loadRequestPixels, preferredResolvedSrc, setLoadState, sourcePending]);
 
     useEffect(() => {
         if (detailRequestKey === undefined) {

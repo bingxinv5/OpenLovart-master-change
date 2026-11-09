@@ -1,3 +1,5 @@
+import type { ImageOutputFormat } from '@/lib/geeknow-image';
+import type { ImageFileArtifact } from '@/lib/image-file-format';
 export type CanvasPoint = { x: number; y: number };
 
 export type FrameAutoLayoutMode = 'flow' | 'grid' | 'row' | 'column';
@@ -50,6 +52,15 @@ export interface CanvasElement {
     selectedAspectRatio?: string;
     selectedImageSize?: string;
     selectedImageQuality?: string;
+    selectedOutputFormat?: ImageOutputFormat;
+    selectedFrameCount?: number;
+    selectedFrameDurationMs?: number;
+    mediaWarning?: string;
+    mediaMimeType?: string;
+    mediaFrameCount?: number;
+    mediaDurationMs?: number;
+    mediaAnimated?: boolean;
+    mediaAuxiliary?: ImageFileArtifact[];
     selectedDuration?: string;
     selectedEnhancePrompt?: boolean;
     selectedDomesticMode?: string;
@@ -184,11 +195,20 @@ export type CanvasStoryboardElementProps = Pick<CanvasElement,
 >;
 
 export type CanvasImageElementProps = Pick<CanvasElement,
+    | 'mediaMimeType'
+    | 'mediaFrameCount'
+    | 'mediaDurationMs'
+    | 'mediaAnimated'
+    | 'mediaAuxiliary'
     | 'content'
     | 'imageFit'
     | 'imageSurface'
     | 'selectedImageSize'
     | 'selectedImageQuality'
+    | 'selectedOutputFormat'
+    | 'selectedFrameCount'
+    | 'selectedFrameDurationMs'
+    | 'mediaWarning'
     | 'selectedGenerateCount'
     | 'annotationTitle'
     | 'annotationNote'
@@ -250,6 +270,10 @@ export type CanvasMarkElementProps = Pick<CanvasElement,
 export type CanvasImageGeneratorElementProps = Pick<CanvasElement,
     | 'selectedImageSize'
     | 'selectedImageQuality'
+    | 'selectedOutputFormat'
+    | 'selectedFrameCount'
+    | 'selectedFrameDurationMs'
+    | 'mediaWarning'
     | 'selectedGenerateCount'
 > & CanvasPromptElementProps & CanvasReferenceElementProps & CanvasGenerationStateProps & CanvasStoryboardElementProps;
 
@@ -260,6 +284,10 @@ export type CanvasVideoGeneratorElementProps = Pick<CanvasElement,
 export type CanvasStoryboardPlannerElementProps = Pick<CanvasElement,
     | 'selectedImageSize'
     | 'selectedImageQuality'
+    | 'selectedOutputFormat'
+    | 'selectedFrameCount'
+    | 'selectedFrameDurationMs'
+    | 'mediaWarning'
     | 'selectedGenerateCount'
 > & CanvasPromptElementProps & CanvasReferenceElementProps & CanvasGenerationStateProps & CanvasStoryboardElementProps;
 
@@ -392,4 +420,5 @@ export function isCanvasDrawableElement(element: CanvasElement | null | undefine
     return !!element && (CANVAS_DRAWABLE_ELEMENT_TYPES as readonly CanvasElementType[]).includes(element.type);
 }
 
-export type CanvasElementExportFormat = 'png' | 'jpg' | 'svg' | 'original';
+export type CanvasElementExportFormat = 'png' | 'png-requested' | 'jpg' | 'svg' | 'original';
+export type CanvasMediaSaveMode = 'download' | 'save-as';

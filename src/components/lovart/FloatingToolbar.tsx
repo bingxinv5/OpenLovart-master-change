@@ -68,7 +68,7 @@ export function FloatingToolbar({ activeTool, onToolChange, onAddImage, onAddVid
     };
 
     return (
-        <div ref={rootRef} className="pointer-events-none absolute left-3 top-1/2 z-50 hidden -translate-y-1/2 md:flex xl:left-4">
+        <div ref={rootRef} className="pointer-events-none absolute left-3 top-1/2 z-[180] hidden -translate-y-1/2 md:flex xl:left-4">
             <div className="workbench-panel-elevated pointer-events-auto flex flex-col items-center gap-1 rounded-2xl p-1.5">
 
                 <div className="flex flex-col items-center gap-0.5">

@@ -223,6 +223,9 @@ function ImageElementRenderer({
         <>
             <WorkbenchImage
                 content={el.content}
+                mimeType={el.mediaMimeType}
+                animationPlayback={shouldPrioritizeImageDetail ? 'auto' : 'preview'}
+                animationPriority={isHovered ? 2 : 1}
                 debugId={el.id}
                 resolvedSrc={resolvedImageSrc}
                 displayPixels={Math.max(renderSize.width, renderSize.height) * scale}

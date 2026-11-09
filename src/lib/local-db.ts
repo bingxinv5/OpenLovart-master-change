@@ -363,9 +363,17 @@ async function getElementsByProject(projectId: string): Promise<Row[]> {
 }
 
 function collectImageRefsFromRow(row: Row, refs: Set<string>): void {
-  const content = getRowElementData(row)?.content;
+  const element = getRowElementData(row);
+  const content = element?.content;
   if (typeof content === 'string' && content.startsWith(IMAGE_REF_PREFIX)) {
     refs.add(content);
+  }
+  if (Array.isArray(element?.mediaAuxiliary)) {
+    for (const artifact of element.mediaAuxiliary) {
+      if (artifact && typeof artifact === 'object' && typeof artifact.content === 'string' && artifact.content.startsWith(IMAGE_REF_PREFIX)) {
+        refs.add(artifact.content);
+      }
+    }
   }
 }
 

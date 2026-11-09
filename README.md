@@ -181,3 +181,38 @@ upscayl-api/           # 独立 Upscayl API 服务源码
 - `useSupabase()` 目前返回的是本地 `localDb` 兼容层，而不是 Supabase SDK
 - `AuthProvider` 当前使用 mock provider，便于无外部依赖的本地开发和演示
 - 仓库中的部分旧文档仍保留历史云端架构背景，请优先以 README 与当前指南为准
+
+
+## GeekNow GPT Image 2.6
+
+在设置中选择 MagicAPI / GeekNow，并配置该渠道可用的网关与 API Key，即可使用 `gpt-image-2.6-flare` 和 `gpt-image-2.6-sunburst`。生成器支持 PNG 图片和 GIF 动图、参考图、六档质量，以及 GIF 帧数和每帧时长。GIF 始终以自动画幅提交；切换回 PNG 会保留之前的图片尺寸。SVG 暂不作为模型输出选项开放。
+
+生成结果会校验实际文件格式及 GIF 帧间变化，附带的静态分镜可在导出菜单单独下载。未获得有效动画时会保留可用文件并显示提示。导出菜单中的“原格式”直接下载并保留 GIF 全部帧和原始字节；需要指定目录时可选“原格式另存为”。PNG/JPG 是静态导出。
+
+画布显示文件的实际尺寸和 GIF 总时长；PNG 实际尺寸与请求不符时会提示差异，并提供按请求尺寸等比适配的 PNG 下载，原图保持不变。新节点继承输出格式、帧数和每帧时长。服务商未提供真实进度时显示处理状态，不显示推测百分比。
+
+GIF 在画布和资源缩略图中默认显示静态封面，悬停或选中时按需播放。平移、缩放和拖动期间立即切回封面，停止操作后再重新播放；移出视口或切换到后台会停止播放。画布同时最多播放两张，并按展开帧像素量控制预算；打开大图预览时单独播放该文件。封面在后台生成并缓存，原始 GIF 的帧、时长和导出字节保持不变。
+
+本地提交与结果记录保存在 `.runtime/magicapi-image-jobs`，保留查询有效期为两小时。可用 `MAGICAPI_IMAGE_JOBS_DIR` 配置目录。完成结果可在服务重启后恢复；重启前尚未收到结果的同步请求会标记为状态未知，不自动重提。多实例部署应共享任务目录，并使用固定实例承接进行中的同步请求；跨进程续跑需要独立任务执行器。
+
+自动化调用可沿用应用 API，提交后轮询返回的本地 `taskId`，无需操作画布：
+
+```http
+POST /api/generate-image
+Content-Type: application/json
+x-ai-provider: magicapi
+x-ai-base-url: https://geeknow.ai
+x-ai-api-key: YOUR_API_KEY
+
+{
+  "model": "gpt-image-2.6-flare",
+  "prompt": "根据参考图生成连续循环的挥手 GIF，保持人物外观一致",
+  "referenceImages": ["data:image/png;base64,YOUR_REFERENCE_BASE64"],
+  "outputFormat": "gif",
+  "quality": "medium",
+  "frameCount": 9,
+  "frameDurationMs": 200
+}
+```
+
+查询 `GET /api/image-status?taskId=RETURNED_TASK_ID`。成功响应包含 `images`、`media`（真实类型、尺寸、帧数、时长）、可选 `warning` 与附带素材 `auxiliary`。下载或结果校验中断时恢复已有任务，避免重复提交付费生成。平台返回文件的服务器不会收到生成 API Key。

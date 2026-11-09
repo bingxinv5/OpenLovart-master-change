@@ -24,7 +24,8 @@
     "qa:canvas:benchmark": "node scripts/canvas_qa_benchmark.mjs",
     "qa:canvas:pan": "node scripts/canvas_pan_performance_qa.mjs",
     "qa:canvas:zoom": "node scripts/canvas_zoom_performance_qa.mjs",
-    "qa:canvas:scenarios": "npm run qa:canvas:layers && npm run qa:canvas:media && npm run qa:canvas:frame && npm run qa:canvas:projects && npm run qa:canvas:settings && npm run qa:canvas:persistence"
+    "qa:canvas:scenarios": "npm run qa:canvas:layers && npm run qa:canvas:media && npm run qa:canvas:frame && npm run qa:canvas:projects && npm run qa:canvas:settings && npm run qa:canvas:persistence",
+    "qa:canvas:geeknow": "node scripts/canvas_qa_geeknow_image.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.554.0",
@@ -32,6 +33,7 @@
     "rbush": "^4.0.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",
+    "sharp": "^0.34.5",
     "uuid": "^13.0.0"
   },
   "devDependencies": {

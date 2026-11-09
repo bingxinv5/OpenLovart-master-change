@@ -120,10 +120,12 @@ describe('prompt reference mentions', () => {
     it('remaps reference tokens after removing an image', () => {
         expect(remapPromptReferenceTokensAfterRemoval('@图1 @图2 @图3', 2)).toBe('@图1 @图2');
         expect(remapPromptReferenceTokensAfterRemoval('@参考图1 @参考图2 @参考图3', 2)).toBe('@图1 @图2');
+        expect(remapPromptReferenceTokensAfterRemoval('甲  乙 @图2\n\n丙，, @图3', 2)).toBe('甲  乙\n\n丙，, @图2');
     });
 
     it('clamps reference tokens beyond the available image count', () => {
         expect(clampPromptReferenceTokens('@图1 @图3 描述', 1)).toBe('@图1 描述');
         expect(clampPromptReferenceTokens('@参考图1 @参考图3 描述', 1)).toBe('@图1 描述');
+        expect(clampPromptReferenceTokens('甲  乙 @图3\n\n丙，,', 1)).toBe('甲  乙\n\n丙，,');
     });
 });

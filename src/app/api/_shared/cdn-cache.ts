@@ -3,12 +3,13 @@ import { lookup } from 'dns/promises';
 import { promises as fs } from 'fs';
 import path from 'path';
 
+// Cache paths are runtime data, not inputs to Next.js standalone file tracing.
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 const DEFAULT_EXTENSION = '.bin';
 const BLOCKED_REMOTE_CONTENT_TYPES = ['text/html', 'application/xhtml+xml'];
 const PRIVATE_HOST_SUFFIXES = ['.local', '.lan', '.internal', '.corp', '.home', '.localdomain'];
-const CACHE_SETTINGS_DIR = path.join(process.cwd(), '.runtime');
-const CACHE_SETTINGS_FILE = path.join(CACHE_SETTINGS_DIR, 'cdn-cache-settings.json');
+const CACHE_SETTINGS_DIR = path.join(/* turbopackIgnore: true */ process.cwd(), '.runtime');
+const CACHE_SETTINGS_FILE = path.join(/* turbopackIgnore: true */ CACHE_SETTINGS_DIR, 'cdn-cache-settings.json');
 export const MAX_REMOTE_ASSET_BYTES = 25 * 1024 * 1024;
 
 export type CachedAsset = {
@@ -48,7 +49,7 @@ export class RemoteFetchError extends Error {
 }
 
 export function getDefaultCdnCacheDirectory(): string {
-  return path.join(process.cwd(), '.cdn-cache');
+  return path.join(/* turbopackIgnore: true */ process.cwd(), '.cdn-cache');
 }
 
 export function cacheKeyFromUrl(url: string): string {
@@ -68,7 +69,7 @@ export function validateCacheDirectoryPath(directory: string): string {
     throw new RemoteFetchError('缓存目录必须是绝对路径');
   }
 
-  const resolved = path.resolve(trimmed);
+  const resolved = path.resolve(/* turbopackIgnore: true */ trimmed);
   const parsed = path.parse(resolved);
 
   if (isSamePath(resolved, parsed.root)) {
@@ -129,9 +130,9 @@ export async function resetConfiguredCdnCacheDirectory(): Promise<CdnCacheDirect
 
 export async function clearConfiguredCdnCacheDirectory(): Promise<CdnCacheClearResult> {
   const effectiveDirectory = await resolveCdnCacheDirectory();
-  await fs.mkdir(effectiveDirectory, { recursive: true });
+  await fs.mkdir(/* turbopackIgnore: true */ effectiveDirectory, { recursive: true });
 
-  const entries = await fs.readdir(effectiveDirectory, { withFileTypes: true }).catch((error: unknown) => {
+  const entries = await fs.readdir(/* turbopackIgnore: true */ effectiveDirectory, { withFileTypes: true }).catch((error: unknown) => {
     if (isMissingError(error)) {
       return [];
     }
@@ -142,7 +143,7 @@ export async function clearConfiguredCdnCacheDirectory(): Promise<CdnCacheClearR
   let clearedFiles = 0;
 
   for (const entry of entries) {
-    const targetPath = path.join(effectiveDirectory, entry.name);
+    const targetPath = path.join(/* turbopackIgnore: true */ effectiveDirectory, entry.name);
 
     try {
       const usage = await getEntryUsage(targetPath);
@@ -152,7 +153,7 @@ export async function clearConfiguredCdnCacheDirectory(): Promise<CdnCacheClearR
       // Continue deleting best-effort even if a file disappears during traversal.
     }
 
-    await fs.rm(targetPath, { recursive: true, force: true });
+    await fs.rm(/* turbopackIgnore: true */ targetPath, { recursive: true, force: true });
   }
 
   return {
@@ -298,12 +299,12 @@ export async function fetchRemoteAssetPrefix(
 }
 
 export async function getCacheFilePath(url: string): Promise<string> {
-  return path.join(await resolveCdnCacheDirectory(), cacheKeyFromUrl(url));
+  return path.join(/* turbopackIgnore: true */ await resolveCdnCacheDirectory(), cacheKeyFromUrl(url));
 }
 
 export async function ensureCacheDir(): Promise<string> {
   const cacheDirectory = await resolveCdnCacheDirectory();
-  await fs.mkdir(cacheDirectory, { recursive: true });
+  await fs.mkdir(/* turbopackIgnore: true */ cacheDirectory, { recursive: true });
   return cacheDirectory;
 }
 
@@ -311,7 +312,7 @@ export async function readCachedAsset(url: string): Promise<CachedAsset | null> 
   const cachePath = await getCacheFilePath(url);
 
   try {
-    const data = await fs.readFile(cachePath);
+    const data = await fs.readFile(/* turbopackIgnore: true */ cachePath);
     const contentType = await readCacheContentType(cachePath);
 
     return {
@@ -336,10 +337,10 @@ export async function writeCachedAsset(
   const cacheDirectory = await ensureCacheDir();
 
   const cacheKey = cacheKeyFromUrl(url);
-  const cachePath = path.join(cacheDirectory, cacheKey);
+  const cachePath = path.join(/* turbopackIgnore: true */ cacheDirectory, cacheKey);
 
-  await fs.writeFile(cachePath, data);
-  await fs.writeFile(
+  await fs.writeFile(/* turbopackIgnore: true */ cachePath, data);
+  await fs.writeFile(/* turbopackIgnore: true */
     `${cachePath}.meta`,
     JSON.stringify({
       url,
@@ -368,7 +369,7 @@ async function readConfiguredCdnCacheDirectory(): Promise<string | null> {
 
 async function readCacheSettingsFile(): Promise<CacheSettingsFile> {
   try {
-    const raw = await fs.readFile(CACHE_SETTINGS_FILE, 'utf-8');
+    const raw = await fs.readFile(/* turbopackIgnore: true */ CACHE_SETTINGS_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as unknown;
 
     if (!isObject(parsed)) {
@@ -386,7 +387,7 @@ async function readCacheSettingsFile(): Promise<CacheSettingsFile> {
 async function writeCacheSettingsFile(directory: string | null): Promise<void> {
   if (!directory) {
     try {
-      await fs.unlink(CACHE_SETTINGS_FILE);
+      await fs.unlink(/* turbopackIgnore: true */ CACHE_SETTINGS_FILE);
     } catch (error: unknown) {
       if (!isMissingError(error)) {
         throw error;
@@ -395,8 +396,8 @@ async function writeCacheSettingsFile(directory: string | null): Promise<void> {
     return;
   }
 
-  await fs.mkdir(CACHE_SETTINGS_DIR, { recursive: true });
-  await fs.writeFile(
+  await fs.mkdir(/* turbopackIgnore: true */ CACHE_SETTINGS_DIR, { recursive: true });
+  await fs.writeFile(/* turbopackIgnore: true */
     CACHE_SETTINGS_FILE,
     JSON.stringify({ directory }, null, 2),
     'utf-8',
@@ -405,10 +406,10 @@ async function writeCacheSettingsFile(directory: string | null): Promise<void> {
 
 async function ensureDirectoryWritable(directory: string): Promise<boolean> {
   try {
-    await fs.mkdir(directory, { recursive: true });
-    const probePath = path.join(directory, `.lovart-cache-write-test-${process.pid}-${Date.now()}.tmp`);
-    await fs.writeFile(probePath, 'ok');
-    await fs.unlink(probePath);
+    await fs.mkdir(/* turbopackIgnore: true */ directory, { recursive: true });
+    const probePath = path.join(/* turbopackIgnore: true */ directory, `.lovart-cache-write-test-${process.pid}-${Date.now()}.tmp`);
+    await fs.writeFile(/* turbopackIgnore: true */ probePath, 'ok');
+    await fs.unlink(/* turbopackIgnore: true */ probePath);
     return true;
   } catch {
     return false;
@@ -417,7 +418,7 @@ async function ensureDirectoryWritable(directory: string): Promise<boolean> {
 
 async function directoryExists(directory: string): Promise<boolean> {
   try {
-    const stats = await fs.stat(directory);
+    const stats = await fs.stat(/* turbopackIgnore: true */ directory);
     return stats.isDirectory();
   } catch {
     return false;
@@ -426,12 +427,12 @@ async function directoryExists(directory: string): Promise<boolean> {
 
 async function getDirectoryUsage(directory: string): Promise<{ usageBytes: number; fileCount: number }> {
   try {
-    const entries = await fs.readdir(directory, { withFileTypes: true });
+    const entries = await fs.readdir(/* turbopackIgnore: true */ directory, { withFileTypes: true });
     let usageBytes = 0;
     let fileCount = 0;
 
     for (const entry of entries) {
-      const usage = await getEntryUsage(path.join(directory, entry.name));
+      const usage = await getEntryUsage(path.join(/* turbopackIgnore: true */ directory, entry.name));
       usageBytes += usage.usageBytes;
       fileCount += usage.fileCount;
     }
@@ -446,7 +447,7 @@ async function getDirectoryUsage(directory: string): Promise<{ usageBytes: numbe
 }
 
 async function getEntryUsage(targetPath: string): Promise<{ usageBytes: number; fileCount: number }> {
-  const stats = await fs.stat(targetPath);
+  const stats = await fs.stat(/* turbopackIgnore: true */ targetPath);
 
   if (stats.isDirectory()) {
     return getDirectoryUsage(targetPath);
@@ -474,7 +475,7 @@ function isSamePath(left: string, right: string): boolean {
 }
 
 function normalizePathForComparison(targetPath: string): string {
-  const resolved = trimTrailingPathSeparator(path.resolve(targetPath));
+  const resolved = trimTrailingPathSeparator(path.resolve(/* turbopackIgnore: true */ targetPath));
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
@@ -488,7 +489,7 @@ function trimTrailingPathSeparator(targetPath: string): string {
 
 async function readCacheContentType(cachePath: string): Promise<string> {
   try {
-    const meta = JSON.parse(await fs.readFile(`${cachePath}.meta`, 'utf-8')) as {
+    const meta = JSON.parse(await fs.readFile(/* turbopackIgnore: true */ `${cachePath}.meta`, 'utf-8')) as {
       contentType?: string;
     };
 

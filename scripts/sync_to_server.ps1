@@ -102,7 +102,7 @@ function Test-ReleaseContents {
         [Parameter(Mandatory = $true)][string]$SourceRoot
     )
 
-    foreach ($directoryName in @('src', 'scripts', '.git', '.github', 'test', 'tests', '__tests__')) {
+    foreach ($directoryName in @('src', 'scripts', '.git', '.github', 'test', 'tests', '__tests__', '.runtime', '.cdn-cache', '.tmp-video', '.venv')) {
         if (Test-Path -LiteralPath (Join-Path $Root $directoryName)) {
             throw "Forbidden source directory in release: $directoryName"
         }
@@ -273,7 +273,13 @@ $standaloneRoot = Join-Path $workRoot '.next\standalone'
 if (-not (Test-Path -LiteralPath (Join-Path $standaloneRoot 'server.js') -PathType Leaf)) {
     throw "Next.js standalone server was not generated: $standaloneRoot"
 }
-Invoke-Robocopy -Source $standaloneRoot -Destination $publishRoot
+# File tracing may include mutable job/cache files created by build-time tests.
+# These belong to each user's local runtime and must not enter the release manifest.
+$runtimeCopyExcludes = @('/XD')
+foreach ($directoryName in @('.runtime', '.cdn-cache', '.tmp-video', '.venv')) {
+    $runtimeCopyExcludes += Join-Path $standaloneRoot $directoryName
+}
+Invoke-Robocopy -Source $standaloneRoot -Destination $publishRoot -ExtraArgs $runtimeCopyExcludes
 
 $staticSource = Join-Path $workRoot '.next\static'
 $staticTarget = Join-Path $publishRoot '.next\static'

@@ -147,26 +147,22 @@ export const CanvasZoomOverviewLayer = React.memo(function CanvasZoomOverviewLay
 
     React.useEffect(() => {
         let frameId = 0;
-        let lastScale = Number.NaN;
-        let lastPanX = Number.NaN;
-        let lastPanY = Number.NaN;
         const frame = () => {
+            frameId = 0;
             const viewport = visualViewportRef.current;
             const active = outerRef.current?.dataset.zoomRenderMode === 'overview';
-            if (
-                active
-                && viewport
-                && (viewport.scale !== lastScale || viewport.pan.x !== lastPanX || viewport.pan.y !== lastPanY)
-            ) {
-                draw(viewport);
-                lastScale = viewport.scale;
-                lastPanX = viewport.pan.x;
-                lastPanY = viewport.pan.y;
-            }
-            frameId = requestAnimationFrame(frame);
+            if (active && viewport) draw(viewport);
         };
-        frameId = requestAnimationFrame(frame);
-        return () => cancelAnimationFrame(frameId);
+        const schedule = () => {
+            if (!frameId && outerRef.current?.dataset.zoomRenderMode === 'overview') frameId = requestAnimationFrame(frame);
+        };
+        const observer = new MutationObserver(schedule);
+        const root = outerRef.current;
+        if (root) observer.observe(root, { attributes: true, attributeFilter: [
+            'data-zoom-render-mode', 'data-visual-scale', 'data-visual-pan-x', 'data-visual-pan-y',
+        ] });
+        schedule();
+        return () => { observer.disconnect(); if (frameId) cancelAnimationFrame(frameId); };
     }, [draw, outerRef, visualViewportRef]);
 
     return (

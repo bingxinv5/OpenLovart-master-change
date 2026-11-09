@@ -26,6 +26,8 @@ import {
 } from '../_shared/jiekou-image-tasks';
 import { createVApiLocalImageJob } from '../_shared/vapi-image-tasks';
 import { createMkeaiLocalImageJob } from '../_shared/mkeai-image-tasks';
+import { submitLocalImageJob } from '../_shared/local-image-service';
+import { DEFAULT_LOCAL_IMAGE_MODEL, getLocalImageModel } from '@/lib/local-image-models';
 import {
     buildUpstreamImageGenerationBody,
     describeOpenAiGptImageAspectRatio,
@@ -52,7 +54,8 @@ import {
     resolveMagicApiOpenAiStyleImageSize,
     resolveVApiGeminiImageSize,
 } from '@/lib/image-generation-models';
-import { isJieKouProvider, isMagicApiProvider, isMkeaiProvider, isVApiProvider } from '@/lib/ai-providers';
+import { isJieKouProvider, isLocalImageProvider, isMagicApiProvider, isMkeaiProvider, isVApiProvider, normalizeAiProviderId } from '@/lib/ai-providers';
+import { buildGeekNowImage26Body, isGeekNowImage26Model } from '@/lib/geeknow-image';
 
 const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024;
 
@@ -65,16 +68,22 @@ type ImageResultShape = ReturnType<typeof extractImageResult>;
 
 export async function POST(request: NextRequest) {
     try {
-        const { prompt, model, aspectRatio, imageSize, quality, generateCount, referenceImages, referenceImage } = await request.json();
+        const { prompt, model, aspectRatio, imageSize, quality, generateCount, referenceImages, referenceImage, outputFormat, frameCount, frameDurationMs } = await request.json();
 
         if (!prompt || typeof prompt !== 'string') {
             return NextResponse.json({ error: '请输入提示词' }, { status: 400 });
         }
 
-        const { providerId, apiKey, baseUrl } = resolveAiServiceConfig(request);
-
-        const selectedModel = model || 'gemini-3.1-flash-image-preview';
-        const maxReferenceImageCount = getMaxReferenceImagesForImageModel(selectedModel);
+        const selectedProviderId = normalizeAiProviderId(request.headers.get('x-ai-provider') || process.env.AI_PROVIDER);
+        if (isGeekNowImage26Model(model) && !isMagicApiProvider(selectedProviderId)) {
+            throw new ApiRouteError('GPT Image 2.6 目前仅对 GeekNow 平台开放', 400);
+        }
+        const selectedModel = model || (isLocalImageProvider(selectedProviderId) ? DEFAULT_LOCAL_IMAGE_MODEL.id : 'gemini-3.1-flash-image-preview');
+        const localModel = isLocalImageProvider(selectedProviderId) ? getLocalImageModel(selectedModel) : undefined;
+        if (isLocalImageProvider(selectedProviderId) && !localModel) {
+            return NextResponse.json({ error: '本机生图模型未注册' }, { status: 400 });
+        }
+        const maxReferenceImageCount = localModel?.maxReferenceImages ?? getMaxReferenceImagesForImageModel(selectedModel);
 
         // Reference images (array of base64 or URL strings)
         const imgList: string[] = referenceImages || (referenceImage ? [referenceImage] : []);
@@ -121,6 +130,18 @@ export async function POST(request: NextRequest) {
         }
 
         const cleanImages = normalizedImages.map((image) => image.base64);
+        if (isLocalImageProvider(selectedProviderId)) {
+            return await submitLocalImageJob({
+                prompt,
+                model: selectedModel,
+                imageSize,
+                aspectRatio,
+                generateCount,
+                referenceImages: cleanImages,
+            });
+        }
+
+        const { providerId, apiKey, baseUrl } = resolveAiServiceConfig(request);
 
         const body = buildUpstreamImageGenerationBody({
             model: selectedModel,
@@ -152,6 +173,7 @@ export async function POST(request: NextRequest) {
 
         if (isMagicApiProvider(providerId)) {
             return await submitMagicApiImageGeneration({
+                quality, generateCount, outputFormat, frameCount, frameDurationMs,
                 apiKey,
                 baseUrl,
                 selectedModel,
@@ -814,6 +836,11 @@ async function submitMagicApiImageGeneration(params: {
     aspectRatio: unknown;
     imageSize: unknown;
     normalizedImages: NormalizedReferenceImage[];
+    quality?: unknown;
+    generateCount?: unknown;
+    outputFormat?: unknown;
+    frameCount?: unknown;
+    frameDurationMs?: unknown;
 }) {
     const {
         apiKey,
@@ -828,7 +855,15 @@ async function submitMagicApiImageGeneration(params: {
     const targetUrl = isGeminiNative
         ? `${baseUrl}/v1beta/models/${encodeURIComponent(selectedModel)}:generateContent`
         : `${baseUrl}/v1/images/generations`;
-    const requestBody = isGeminiNative
+    let geekNowBody: Record<string, unknown> | undefined;
+    if (isGeekNowImage26Model(selectedModel)) {
+        try {
+            geekNowBody = buildGeekNowImage26Body({ ...params, model: selectedModel, referenceImages: normalizedImages.map((image) => image.base64) });
+        } catch (error) {
+            throw new ApiRouteError(getErrorMessage(error), 400);
+        }
+    }
+    const requestBody = geekNowBody ?? (isGeminiNative
         ? buildMagicApiGeminiImageBody({ selectedModel, prompt, aspectRatio, imageSize, normalizedImages })
         : buildMagicApiOpenAiStyleImageBody({
             selectedModel,
@@ -836,10 +871,10 @@ async function submitMagicApiImageGeneration(params: {
             aspectRatio,
             imageSize,
             normalizedImages,
-        });
+        }));
     const submitTimeoutMs = AI_UPSTREAM_TIMEOUT_MS.slowImageSubmit;
 
-    const localTaskId = createMagicApiLocalImageJob(async () => {
+    const localTaskId = await createMagicApiLocalImageJob(async () => {
         const data = await fetchMagicApiImageGenerationData({
             targetUrl,
             apiKey,
@@ -848,7 +883,9 @@ async function submitMagicApiImageGeneration(params: {
             timeoutMs: submitTimeoutMs,
             attempts: 1,
         });
-        const normalizedData = normalizeMagicApiLocalImageResultData(data, isGeminiNative);
+        const normalizedData = geekNowBody
+            ? { ...data, geeknowOutputFormat: geekNowBody.output_format, geeknowRequestedSize: geekNowBody.size }
+            : normalizeMagicApiLocalImageResultData(data, isGeminiNative);
 
         return {
             data: normalizedData,

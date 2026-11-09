@@ -343,6 +343,9 @@ export function ImagePreviewPanel({
             <WorkbenchImage
                 content={element.content}
                 debugId={`preview-${element.id}`}
+                mimeType={element.mediaMimeType}
+                animationPlayback="auto"
+                animationPriority={2}
                 resolvedSrc={resolvedImageSrc}
                 displayPixels={Math.max(metrics.width, metrics.height) * 2}
                 canvasScale={1}
@@ -486,6 +489,9 @@ export function MediaLightboxPreviewOverlay({
                             key={activeElement.id}
                             content={activeElement.content}
                             debugId={`lightbox-preview-${activeElement.id}`}
+                            mimeType={activeElement.mediaMimeType}
+                            animationPlayback="play"
+                            animationPriority={3}
                             resolvedSrc={activeItem.resolvedImageSrc}
                             displayPixels={previewSize.displayPixels}
                             canvasScale={1}

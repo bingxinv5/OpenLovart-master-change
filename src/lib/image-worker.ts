@@ -12,7 +12,7 @@ import { decodeDataUrlArrayBuffer } from './data-url';
 import { annotateImageInWorker, type AnnotateImageOperationInput } from './image-worker-annotate-operation';
 import { cropImageInWorker, type CropImageOperationInput } from './image-worker-crop-operation';
 import { decodeWorkerImage } from './image-worker-image-decode';
-import { encodeLodBlob, resolveLodQuality } from './image-worker-lod-operation';
+import { encodeLodBlob, getLodDimensions, resolveLodQuality } from './image-worker-lod-operation';
 import { splitStoryboardInWorker, type SplitStoryboardOperationInput } from './image-worker-split-operation';
 import { buildStoryboardExportInWorker, type StoryboardExportOptions, type StoryboardExportWorkerItemInput } from './image-worker-storyboard-export-operation';
 
@@ -220,18 +220,10 @@ async function handleGenerateLOD(msg: GenerateLODMsg) {
   const transfers: ArrayBuffer[] = [];
 
   for (const maxPx of msg.levels) {
-    // 如果原图比缩略图还小，跳过
-    if (natW <= maxPx && natH <= maxPx) continue;
-
-    let sw: number;
-    let sh: number;
-    if (natW >= natH) {
-      sw = maxPx;
-      sh = Math.round(natH * (maxPx / natW));
-    } else {
-      sh = maxPx;
-      sw = Math.round(natW * (maxPx / natH));
-    }
+    const size = getLodDimensions(natW, natH, maxPx, msg.levels, msg.mime);
+    if (!size) continue;
+    const sw = size.width;
+    const sh = size.height;
 
     const oc = new OffscreenCanvas(sw, sh);
     const ocCtx = oc.getContext('2d')!;

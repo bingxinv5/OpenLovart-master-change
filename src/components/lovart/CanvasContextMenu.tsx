@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, Frame, Image as ImageIcon, MapPin, Minus, MousePointer2, Send, Sparkles, Square, Trash2, Type, Video } from 'lucide-react';
 import { ExportMenu } from './ExportMenu';
-import type { CanvasElement, CanvasElementExportFormat } from './canvas-types';
+import { getAuxiliaryExportElement, getRequestedSizeExportLabel } from './export-format-options';
+import type { CanvasElement, CanvasElementExportFormat, CanvasMediaSaveMode } from './canvas-types';
 import { buildFloatingPanelPositionClassName } from './floating-panel-position';
 
 export type CanvasContextMenuState = {
@@ -117,7 +118,7 @@ export interface CanvasContextMenuProps {
     onContextAddMark: () => void;
     onContextAddFrame: () => void;
     onContextSelectAll: () => void;
-    onDownloadElement?: (element: CanvasElement, format?: CanvasElementExportFormat) => void;
+    onDownloadElement?: (element: CanvasElement, format?: CanvasElementExportFormat, mode?: CanvasMediaSaveMode) => void;
     onClose: () => void;
     renderAlignmentMenuSection: (selectionCount: number) => React.ReactNode;
 }
@@ -238,7 +239,15 @@ export function CanvasContextMenu({
                             <div className="px-3 py-2">
                                 <ExportMenu
                                     kind={contextTargetElement.type === 'video' ? 'video' : 'image'}
-                                    onSelect={(format) => { onDownloadElement(contextTargetElement, format); onClose(); }}
+                                    onSelect={(format, mode) => { onDownloadElement(contextTargetElement, format, mode); onClose(); }}
+                                    onClose={onClose}
+                                    requestedSizeLabel={getRequestedSizeExportLabel(contextTargetElement)}
+                                    auxiliaryCount={contextTargetElement.mediaAuxiliary?.length}
+                                    onSelectAuxiliary={(index) => {
+                                        const auxiliary = getAuxiliaryExportElement(contextTargetElement, index);
+                                        if (auxiliary) onDownloadElement(auxiliary, 'original', 'download');
+                                        onClose();
+                                    }}
                                     className="w-full shadow-sm"
                                 />
                             </div>

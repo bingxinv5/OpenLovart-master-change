@@ -9,11 +9,20 @@ import {
     getVideoModelOptionsForProvider,
     getVideoResolutionOptions,
     getImageModelOptionsForProvider,
+    getCanvasImageModelMenuOptions,
     resolveImageGeneratorFallbackSize,
     resolveImageGeneratorModelOptions,
 } from './generator-model-options';
 
 describe('generator model options', () => {
+    it('shows local models alongside the active cloud provider in the canvas menu', () => {
+        expect(getImageModelOptionsForProvider('magicapi')).not.toContain('qwen-image-2.1-q4');
+        expect(getCanvasImageModelMenuOptions('magicapi')).toEqual([
+            'qwen-image-2.1-q4',
+            ...getImageModelOptionsForProvider('magicapi'),
+        ]);
+        expect(getCanvasImageModelMenuOptions('qwen-local')).toEqual(getImageModelOptionsForProvider('qwen-local'));
+    });
     it.each(['gpt-image-2.5-sunburst', 'gpt-image-2.5-flare'] as const)(
         'exposes %s only for GeekNow with consistent size selection and fallback', (model) => {
             expect(getImageModelOptionsForProvider('magicapi')).toContain(model);
@@ -90,10 +99,8 @@ describe('generator model options', () => {
         expect(getImageModelOptionsForProvider('magicapi')).toEqual([
             'gemini-3-pro-image-preview',
             'gemini-3.1-flash-image-preview',
-            'doubao-seedream-5-0-260128',
-            'grok-4-2-image',
-            'gpt-image-2',
-            'gpt-image-2-pro',
+            'gpt-image-2.6-flare',
+            'gpt-image-2.6-sunburst',
             'gpt-image-2.5-sunburst',
             'gpt-image-2.5-flare',
         ]);

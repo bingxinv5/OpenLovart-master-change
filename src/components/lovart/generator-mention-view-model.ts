@@ -1,6 +1,6 @@
 import {
     filterMentionSuggestions,
-    normalizeMentionText,
+    replacePromptTokenMatches,
     resolveTokenDeletionRange,
     type TextareaSelection,
     type TextareaMentionQuery,
@@ -281,10 +281,10 @@ export function resolvePromptReferenceMentions(prompt: string, mentions: PromptR
 }
 
 export function remapPromptReferenceTokensAfterRemoval(prompt: string, removedTokenIndex: number) {
-    return normalizeMentionText(prompt.replace(PROMPT_REFERENCE_TOKEN_REGEX, (fullMatch, _legacyPrefix, rawIndex) => {
-        const mentionIndex = Number.parseInt(rawIndex, 10);
+    return replacePromptTokenMatches(prompt, PROMPT_REFERENCE_TOKEN_REGEX, (match) => {
+        const mentionIndex = Number.parseInt(match[2], 10);
         if (!Number.isSafeInteger(mentionIndex)) {
-            return fullMatch;
+            return null;
         }
 
         if (mentionIndex === removedTokenIndex) {
@@ -296,14 +296,14 @@ export function remapPromptReferenceTokensAfterRemoval(prompt: string, removedTo
         }
 
         return `@图${mentionIndex}`;
-    }));
+    });
 }
 
 export function clampPromptReferenceTokens(prompt: string, maxReferenceImages: number) {
-    return normalizeMentionText(prompt.replace(PROMPT_REFERENCE_TOKEN_REGEX, (fullMatch, _legacyPrefix, rawIndex) => {
-        const mentionIndex = Number.parseInt(rawIndex, 10);
+    return replacePromptTokenMatches(prompt, PROMPT_REFERENCE_TOKEN_REGEX, (match) => {
+        const mentionIndex = Number.parseInt(match[2], 10);
         if (!Number.isSafeInteger(mentionIndex)) {
-            return fullMatch;
+            return null;
         }
 
         if (mentionIndex <= maxReferenceImages) {
@@ -311,5 +311,5 @@ export function clampPromptReferenceTokens(prompt: string, maxReferenceImages: n
         }
 
         return '';
-    }));
+    });
 }

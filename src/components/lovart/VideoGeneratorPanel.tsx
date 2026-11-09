@@ -99,6 +99,7 @@ import {
     type CanvasVisualViewport,
 } from './floating-panel-position';
 import { useCanvasFloatingPanelFollower } from './use-canvas-floating-panel-follower';
+import { useCanvasPopoverBounds } from './use-canvas-popover-bounds';
 import { buildGeneratorAspectRatioPatch } from './generator-aspect-ratio-layout';
 import type { PromptMentionEditorContext, PromptMentionEditorHandle } from './GeneratorPromptMentionEditor';
 
@@ -231,9 +232,32 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
     const audioInputRef = useRef<HTMLInputElement>(null);
     const promptInputRef = useRef<PromptMentionEditorHandle>(null);
     const panelRef = useRef<HTMLDivElement>(null);
+    const promptDraftRef = useRef(prompt);
+    const persistedPromptRef = useRef(currentElement?.savedPrompt || '');
+    const dismissedMentionQueryRef = useRef<string | null>(null);
     const dismissedCanvasReferenceSourceIdsRef = useRef<Set<string>>(new Set());
     const promptSelectionRef = useRef<PromptSelection>({ start: prompt.length, end: prompt.length });
     const isPromptComposingRef = useRef(false);
+
+    useEffect(() => {
+        promptDraftRef.current = prompt;
+    }, [prompt]);
+
+    useEffect(() => {
+        persistedPromptRef.current = currentElement?.savedPrompt || '';
+    }, [currentElement?.savedPrompt, elementId]);
+
+    const flushPromptToElement = useCallback((nextPrompt?: string) => {
+        const promptToPersist = nextPrompt ?? promptDraftRef.current;
+        if (persistedPromptRef.current === promptToPersist) {
+            return;
+        }
+
+        persistedPromptRef.current = promptToPersist;
+        onElementChange?.(elementId, { savedPrompt: promptToPersist });
+    }, [elementId, onElementChange]);
+
+    useEffect(() => () => flushPromptToElement(), [flushPromptToElement]);
 
     const closeAllMenus = useCallback(() => {
         setShowModelMenu(false);
@@ -242,6 +266,14 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
         setShowSettingsPanel(false);
         setShowRecoveryPanel(false);
     }, []);
+
+    useEffect(() => {
+        const handleClickOutside = (event: MouseEvent) => {
+            if (panelRef.current && !panelRef.current.contains(event.target as Node)) closeAllMenus();
+        };
+        document.addEventListener('mousedown', handleClickOutside, true);
+        return () => document.removeEventListener('mousedown', handleClickOutside, true);
+    }, [closeAllMenus]);
 
     useEffect(() => {
         return subscribeApiSettingsChange(() => {
@@ -329,6 +361,7 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
             end: Math.min(promptSelectionRef.current.end, normalizedPrompt.length),
         };
         promptSelectionRef.current = nextSelection;
+        promptDraftRef.current = normalizedPrompt;
         setPrompt(normalizedPrompt);
     }, [prompt, promptMentionTokens]);
     const promptMentionPlaceholder = useMemo(
@@ -763,18 +796,25 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
     // Polling is handled by parent (canvas page), not here
 
     const syncPromptMentionQuery = useCallback((nextPrompt: string, caretIndex: number) => {
+        const queryKey = `${caretIndex}\u0000${nextPrompt}`;
+        if (dismissedMentionQueryRef.current === queryKey) {
+            setMentionQuery(null);
+            return;
+        }
+        dismissedMentionQueryRef.current = null;
         setMentionQuery(resolvePromptMentionQuery(nextPrompt, caretIndex, promptMentionTokens));
     }, [promptMentionTokens]);
 
-    const syncPromptSelectionFromEditor = useCallback((selection: PromptSelection, nextPrompt = prompt) => {
+    const syncPromptSelectionFromEditor = useCallback((selection: PromptSelection, nextPrompt = promptDraftRef.current) => {
         promptSelectionRef.current = selection;
         if (!isPromptComposingRef.current) {
             syncPromptMentionQuery(nextPrompt, selection.start);
         }
-    }, [prompt, syncPromptMentionQuery]);
+    }, [syncPromptMentionQuery]);
 
     const handlePromptChange = useCallback((nextPrompt: string, selection: PromptSelection) => {
         promptSelectionRef.current = selection;
+        promptDraftRef.current = nextPrompt;
         setPrompt(nextPrompt);
         if (!isPromptComposingRef.current) {
             syncPromptMentionQuery(nextPrompt, selection.start);
@@ -782,12 +822,13 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
     }, [syncPromptMentionQuery]);
 
     const handlePromptSelectionChange = useCallback((selection: PromptSelection) => {
-        syncPromptSelectionFromEditor(selection, promptInputRef.current?.getValue() ?? prompt);
-    }, [prompt, syncPromptSelectionFromEditor]);
+        syncPromptSelectionFromEditor(selection, promptInputRef.current?.getValue() ?? promptDraftRef.current);
+    }, [syncPromptSelectionFromEditor]);
 
     const handlePromptCompositionEnd = useCallback((_event: React.CompositionEvent<HTMLDivElement>, context: PromptMentionEditorContext) => {
         isPromptComposingRef.current = false;
         promptSelectionRef.current = context.selection;
+        promptDraftRef.current = context.value;
         setPrompt(context.value);
         syncPromptMentionQuery(context.value, context.selection.start);
     }, [syncPromptMentionQuery]);
@@ -819,6 +860,7 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
             : [...prev, { mentionId: mention.id, token: stableToken }]);
         promptSelectionRef.current = nextSelection;
         promptInputRef.current?.commitValue(nextValue, nextSelection);
+        promptDraftRef.current = nextValue;
         setPrompt(nextValue);
         setMentionQuery(null);
     }, [prompt, promptMentionBindingMap, promptMentionTokens]);
@@ -860,15 +902,14 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
 
             if (e.key === 'Escape') {
                 e.preventDefault();
+                dismissedMentionQueryRef.current = `${liveSelection.start}\u0000${livePrompt}`;
                 setMentionQuery(null);
                 return;
             }
 
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && liveMentionSuggestions.length > 0) {
                 e.preventDefault();
-                if (liveMentionSuggestions.length > 0) {
-                    applyPromptMention(liveMentionSuggestions[Math.max(0, Math.min(mentionActiveIndex, liveMentionSuggestions.length - 1))]);
-                }
+                applyPromptMention(liveMentionSuggestions[Math.max(0, Math.min(mentionActiveIndex, liveMentionSuggestions.length - 1))]);
                 return;
             }
         }
@@ -1166,12 +1207,19 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
 `
         : buildFloatingPanelPositionCss(panelPositionClassName, style), [panelPositionClassName, showExpandedPromptEditor, style]);
 
+    // Transforms isolate child menus, so raise the whole panel while an overlay is open.
+    const hasOpenOverlay = showModelMenu || showAddImageMenu || showResourceLibrary
+        || showSettingsPanel || showRecoveryPanel || !!mentionQuery;
+    const panelLayerClassName = showExpandedPromptEditor ? 'z-[220]' : hasOpenOverlay ? 'z-[210]' : 'z-[130]';
+    useCanvasPopoverBounds(panelRef, hasOpenOverlay && !showExpandedPromptEditor);
+
     return (
         <>
         <style>{panelPositionCss}</style>
         <div
-            className={`${panelPositionClassName} canvas-theme-panel-elevated ${showExpandedPromptEditor ? 'generator-panel-expanded fixed z-[220] !w-[calc(100vw-24px)] max-w-[940px] !max-h-[calc(100vh-24px)] overflow-y-auto rounded-[22px]' : 'absolute z-[130] w-[620px] rounded-[20px]'}`}
+            className={`${panelPositionClassName} canvas-theme-panel-elevated ${panelLayerClassName} ${showExpandedPromptEditor ? 'generator-panel-expanded fixed !w-[calc(100vw-24px)] max-w-[940px] !max-h-[calc(100vh-24px)] overflow-y-auto rounded-[22px]' : 'absolute w-[620px] rounded-[20px]'}`}
             data-testid="video-generator-panel"
+            data-overlay-open={hasOpenOverlay ? 'true' : 'false'}
             ref={panelRef}
             onKeyDown={(e) => {
                 e.stopPropagation();
@@ -1224,7 +1272,13 @@ export function VideoGeneratorPanel(props: VideoGeneratorPanelProps) {
                 onPromptSelectionChange={handlePromptSelectionChange}
                 onPromptCompositionStart={() => { isPromptComposingRef.current = true; }}
                 onPromptCompositionEnd={handlePromptCompositionEnd}
-                onPromptBlur={() => { window.setTimeout(() => setMentionQuery(null), 120); }}
+                onPromptBlur={() => {
+                    const latestPrompt = promptInputRef.current?.getValue() ?? promptDraftRef.current;
+                    promptDraftRef.current = latestPrompt;
+                    setPrompt(latestPrompt);
+                    flushPromptToElement(latestPrompt);
+                    window.setTimeout(() => setMentionQuery(null), 120);
+                }}
                 onToggleAddImageMenu={() => {
                     if (availableImageTypes.length > 0) setAddImageType(availableImageTypes[0].value);
                     const next = !showAddImageMenu;

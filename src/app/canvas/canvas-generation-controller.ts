@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { CanvasElement } from '@/components/lovart/canvas-types';
 import type { DirtyTracker } from '@/lib/editor-kernel';
-import { GENERATION_POLLING_CONFIG, getGenerationPollingDelay } from '@/lib/ai-client';
+import { GENERATION_POLLING_CONFIG, getGenerationPollingDelay, getGenerationTaskPollingTimeouts } from '@/lib/ai-client';
 import { pollGenerationTask } from './generation-polling';
 import {
     applyGenerationFailure,
@@ -25,6 +25,7 @@ import {
 } from './generation-persistence';
 import type { GenerationHealthState } from './canvas-runtime-types';
 import { classifyGenerationError, summarizeGenerationError } from '@/components/lovart/generator-error-utils';
+import { ensureImageRef } from '@/lib/image-store';
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -262,8 +263,28 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
 
                             if (resultUrl) {
                                 if (el.generatingTaskType === 'image') {
-                                    void callbacksRef.current.finalizePolledImageResult(el, resultUrl);
-                                    callbacksRef.current.announceCompletedResult(el.id, '✅ 图片生成完成，已显示在生成器当前位置');
+                                    await callbacksRef.current.finalizePolledImageResult(el, resultUrl);
+                                    const media = result.media?.[el.generationResultIndex ?? 0];
+                                    const auxiliary = await Promise.all((result.auxiliary || []).map(async artifact => {
+                                        try {
+                                            return { ...artifact, content: await ensureImageRef(artifact.content) };
+                                        } catch (error) {
+                                            console.warn('附带分镜本地缓存失败，保留原始下载地址', error);
+                                            return artifact;
+                                        }
+                                    }));
+                                    auxiliary.forEach(artifact => callbacksRef.current.recordProjectMediaItem({
+                                        kind: 'image', content: artifact.content, taskId: el.generatingTaskId,
+                                        sourceElementId: el.id,
+                                    }));
+                                    setElements(prev => prev.map(item => item.id === el.id ? {
+                                        ...item, mediaWarning: result.warning, mediaAuxiliary: auxiliary,
+                                        ...(media ? { mediaMimeType: media.mimeType, mediaFrameCount: media.frameCount,
+                                            mediaNaturalWidth: media.width, mediaNaturalHeight: media.height,
+                                            mediaDurationMs: media.durationMs, mediaAnimated: media.animated } : {}),
+                                    } : item));
+                                    dirtyTrackerRef.current.markModified(el.id);
+                                    callbacksRef.current.announceCompletedResult(el.id, result.warning || '✅ 图片生成完成，已显示在生成器当前位置');
                                 } else {
                                     void callbacksRef.current.persistGeneratedAssetToDisk(resultUrl, el.generatingTaskType, 'poll');
                                     setElements(prev => applyVideoGenerationSuccess(prev, el.id, resultUrl, el.generatingTaskId));
@@ -295,7 +316,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
                             health.firstRetryableErrorAt = health.firstRetryableErrorAt ?? now;
                             const exceededRetryLimit = health.consecutiveErrors >= GENERATION_POLLING_CONFIG.retryableErrorThreshold;
                             const elapsedMs = now - health.startedAt;
-                            const exceededHardTimeout = elapsedMs >= GENERATION_POLLING_CONFIG.hardTimeoutMs[el.generatingTaskType];
+                            const exceededHardTimeout = elapsedMs >= getGenerationTaskPollingTimeouts(el.generatingTaskType, el.generatingTaskId).hardTimeoutMs;
                             const isVideoTask = el.generatingTaskType === 'video';
                             const retryableErrorMs = now - health.firstRetryableErrorAt;
                             const exceededRetryableErrorTimeout = isVideoTask
@@ -313,7 +334,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
                                 return;
                             }
 
-                            const retryDelay = getGenerationPollingDelay(el.generatingTaskType, elapsedMs, !!el.generatingLongRunningSince);
+                            const retryDelay = getGenerationPollingDelay(el.generatingTaskType, elapsedMs, !!el.generatingLongRunningSince, el.generatingTaskId);
                             health.nextPollAt = now + (isVideoTask ? Math.max(retryDelay, GENERATION_POLLING_CONFIG.videoBackoffIntervalMs) : retryDelay);
                             console.warn(`[Poll ${el.generatingTaskType}] Retry ${health.consecutiveErrors}/${GENERATION_POLLING_CONFIG.retryableErrorThreshold}: ${result.error}`);
                             return;
@@ -331,7 +352,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
                         }
 
                         const elapsedMs = now - health.startedAt;
-                        if (elapsedMs >= GENERATION_POLLING_CONFIG.hardTimeoutMs[el.generatingTaskType]) {
+                        if (elapsedMs >= getGenerationTaskPollingTimeouts(el.generatingTaskType, el.generatingTaskId).hardTimeoutMs) {
                             failGenerationTaskRef.current(
                                 el.id,
                                 el.generatingTaskType,
@@ -341,7 +362,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
                         }
 
                         const staleMs = now - health.lastProgressAt;
-                        const staleTimeoutMs = GENERATION_POLLING_CONFIG.staleTimeoutMs[el.generatingTaskType];
+                        const staleTimeoutMs = getGenerationTaskPollingTimeouts(el.generatingTaskType, el.generatingTaskId).staleTimeoutMs;
                         const shouldEnterLongRunning = !didAdvance
                             && el.generatingTaskType === 'video'
                             && (staleMs >= staleTimeoutMs || (!!el.generatingLongRunningSince && elapsedMs >= staleTimeoutMs));
@@ -371,7 +392,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
                                 callbacksRef.current.showToast('视频生成耗时较长，服务商仍在处理中，已切换为低频轮询', 'info');
                             }
 
-                            health.nextPollAt = now + getGenerationPollingDelay(el.generatingTaskType, elapsedMs, true);
+                            health.nextPollAt = now + getGenerationPollingDelay(el.generatingTaskType, elapsedMs, true, el.generatingTaskId);
                             return;
                         }
 
@@ -390,7 +411,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
                             }
                         }
 
-                        health.nextPollAt = now + getGenerationPollingDelay(el.generatingTaskType, elapsedMs, !!el.generatingLongRunningSince);
+                        health.nextPollAt = now + getGenerationPollingDelay(el.generatingTaskType, elapsedMs, !!el.generatingLongRunningSince, el.generatingTaskId);
                     } catch (error) {
                         const now = Date.now();
                         const health = generationHealthRef.current[el.id] ?? {
@@ -406,7 +427,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
 
                         const exceededRetryLimit = health.consecutiveErrors >= GENERATION_POLLING_CONFIG.retryableErrorThreshold;
                         const elapsedMs = now - health.startedAt;
-                        const exceededHardTimeout = elapsedMs >= GENERATION_POLLING_CONFIG.hardTimeoutMs[el.generatingTaskType];
+                        const exceededHardTimeout = elapsedMs >= getGenerationTaskPollingTimeouts(el.generatingTaskType, el.generatingTaskId).hardTimeoutMs;
                         const isVideoTask = el.generatingTaskType === 'video';
                         const retryableErrorMs = now - health.firstRetryableErrorAt;
                         const exceededRetryableErrorTimeout = isVideoTask
@@ -425,7 +446,7 @@ export function useGenerationPollingController(args: UseGenerationPollingControl
                             return;
                         }
 
-                        const retryDelay = getGenerationPollingDelay(el.generatingTaskType, elapsedMs, !!el.generatingLongRunningSince);
+                        const retryDelay = getGenerationPollingDelay(el.generatingTaskType, elapsedMs, !!el.generatingLongRunningSince, el.generatingTaskId);
                         health.nextPollAt = now + (isVideoTask ? Math.max(retryDelay, GENERATION_POLLING_CONFIG.videoBackoffIntervalMs) : retryDelay);
                         console.warn(`[Poll ${el.generatingTaskType}] Retry ${health.consecutiveErrors}/${GENERATION_POLLING_CONFIG.retryableErrorThreshold}:`, error);
                     }

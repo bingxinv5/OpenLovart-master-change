@@ -1,5 +1,6 @@
 'use client';
 
+import { isGeekNowImage26Model, resolveGeekNowImageQuality } from '@/lib/geeknow-image';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Settings, Eye, EyeOff, Check, X, Trash2, HardDrive, SlidersHorizontal, Sparkles, User as UserIcon, MessageSquareText, ImageIcon, Film } from 'lucide-react';
@@ -12,7 +13,7 @@ import {
     type AiFeatureId,
     type ApiFeatureSettings,
 } from '@/lib/api-settings';
-import { AI_PROVIDER_OPTIONS, normalizeAiProviderId } from '@/lib/ai-providers';
+import { AI_PROVIDER_OPTIONS, isLocalImageProvider, normalizeAiProviderId } from '@/lib/ai-providers';
 import {
     clearCdnCacheDirectory,
     getCdnCacheSettings,
@@ -353,6 +354,7 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
         });
         saveWorkbenchSettings(settings);
         showSavedState();
+        if (mode === 'dialog') onClose?.();
     };
 
     const handleReset = async () => {
@@ -777,6 +779,24 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                             ))}
                                         </select>
                                     </LabeledField>
+                                    {isGeekNowImage26Model(activeImageDefaults.model) && <>
+                                        <LabeledField label="默认输出格式">
+                                            <select title="图片默认输出格式" className={selectClassName()} value={activeImageDefaults.outputFormat || 'png'}
+                                                onChange={event => updateActiveImageDefaults(current => ({ ...current, outputFormat: event.target.value === 'gif' ? 'gif' : 'png' }))}>
+                                                <option value="png">PNG 图片</option><option value="gif">GIF 动图</option>
+                                            </select>
+                                        </LabeledField>
+                                        {activeImageDefaults.outputFormat === 'gif' && <>
+                                            <LabeledField label="默认 GIF 帧数">
+                                                <input aria-label="默认 GIF 帧数" className={selectClassName()} type="number" min={2} max={64} value={activeImageDefaults.frameCount ?? 9}
+                                                    onChange={event => updateActiveImageDefaults(current => ({ ...current, frameCount: Number(event.target.value) }))} />
+                                            </LabeledField>
+                                            <LabeledField label="默认每帧毫秒">
+                                                <input aria-label="默认 GIF 每帧时长" className={selectClassName()} type="number" min={20} max={2000} step={10} value={activeImageDefaults.frameDurationMs ?? 200}
+                                                    onChange={event => updateActiveImageDefaults(current => ({ ...current, frameDurationMs: Number(event.target.value) }))} />
+                                            </LabeledField>
+                                        </>}
+                                    </>}
                                     <LabeledField label="默认图片尺寸">
                                         <select title="图片默认尺寸" data-testid="settings-image-size" className={selectClassName()} value={activeImageDefaults.imageSize} onChange={(event) => updateActiveImageDefaults((current) => ({
                                             ...current,
@@ -807,7 +827,7 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                             </select>
                                         )}
                                     </LabeledField>
-                                    <LabeledField label="默认生成张数">
+                                    {!isLocalImageProvider(imageProviderId) && <LabeledField label="默认生成张数">
                                         <select title="图片默认生成张数" data-testid="settings-image-generate-count" className={selectClassName()} value={activeImageDefaults.generateCount} onChange={(event) => updateActiveImageDefaults((current) => ({
                                             ...current,
                                             generateCount: Number(event.target.value) as WorkbenchSettings['imageDefaults']['generateCount'],
@@ -816,12 +836,12 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                                 <option key={value} value={value}>{value} 张</option>
                                             ))}
                                         </select>
-                                    </LabeledField>
-                                    {isOpenAiGptImageDefaultModel && (
+                                    </LabeledField>}
+                                    {isOpenAiGptImageDefaultModel && !isGeekNowImage26Model(activeImageDefaults.model) && (
                                         <LabeledField label="默认质量">
                                             <select title="图片默认质量" data-testid="settings-image-quality" className={selectClassName()} value={activeImageDefaults.quality} onChange={(event) => updateActiveImageDefaults((current) => ({
                                                 ...current,
-                                                quality: resolveOpenAiGptImageQuality(event.target.value),
+                                                quality: isGeekNowImage26Model(current.model) ? resolveGeekNowImageQuality(event.target.value) : resolveOpenAiGptImageQuality(event.target.value),
                                             }))}>
                                                 {imageDefaultQualityOptions.map((value) => (
                                                     <option key={value} value={value}>{value}</option>
@@ -876,8 +896,8 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
 
                     {activeFeatureId && activeFeatureSettings && activeFeatureProvider && (
                         <div className="space-y-4">
-                            <SettingsSection title={activeFeatureTitle} description={activeFeatureDescription}>
-                                <LabeledField label="API 平台" hint={activeFeatureProvider.capabilities.geminiNativeImage ? '支持 Gemini 原生生图' : '按当前功能独立生效'}>
+                            <SettingsSection title={activeFeatureTitle} description={isLocalImageProvider(activeFeatureProvider.id) ? '' : activeFeatureDescription}>
+                                <LabeledField label="API 平台" hint={isLocalImageProvider(activeFeatureProvider.id) ? undefined : activeFeatureProvider.capabilities.geminiNativeImage ? '支持 Gemini 原生生图' : '按当前功能独立生效'}>
                                     <select
                                         data-testid={`settings-${activeFeatureId}-provider`}
                                         title={`${activeFeatureTitle} 平台`}
@@ -891,7 +911,7 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                     </select>
                                 </LabeledField>
 
-                                <div className="rounded-lg border border-gray-100 bg-gray-50/80 px-3 py-2.5 text-[11px] leading-4 text-gray-500">
+                                {!isLocalImageProvider(activeFeatureProvider.id) && <><div className="rounded-lg border border-gray-100 bg-gray-50/80 px-3 py-2.5 text-[11px] leading-4 text-gray-500">
                                     <div className="font-medium text-gray-700">{activeFeatureProvider.label}</div>
                                     <div className="mt-1">{activeFeatureProvider.description}</div>
                                     <div className="mt-1 break-all">默认地址：{activeFeatureProvider.defaultBaseUrl}</div>
@@ -956,6 +976,7 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                 <div className="rounded-lg border border-amber-100 bg-amber-50/60 px-3 py-2.5 text-[11px] leading-4 text-amber-600">
                                     这里的配置只作用于 {activeFeatureTitle}。聊天、生图、视频三类功能互不共享 API Key 和 Base URL。
                                 </div>
+                                </>}
                             </SettingsSection>
                         </div>
                     )}
@@ -1096,7 +1117,7 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                             )}
                             <button data-testid="settings-save-button" type="button" onClick={handleSave} className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-[12px] font-medium transition ${saved ? 'bg-emerald-500 text-white' : 'bg-gray-900 text-white hover:bg-gray-800'}`}>
                                 {saved ? <Check size={13} /> : <Settings size={13} />}
-                                {saved ? '已保存' : '保存设置'}
+                                {saved ? '已保存' : mode === 'dialog' ? '保存并关闭' : '保存设置'}
                             </button>
                         </div>
                     </div>

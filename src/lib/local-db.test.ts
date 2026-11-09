@@ -58,6 +58,17 @@ beforeEach(async () => {
 });
 
 describe('local-db read failures', () => {
+  it('retains attached storyboard images during local image garbage collection', async () => {
+    installFakeIndexedDb();
+    const { elementStore } = await import('./local-db');
+    await elementStore.put([{ project_id: 'project-animation', element_data: {
+      id: 'gif', type: 'image', content: 'imgref://animation', mediaAuxiliary: [
+        { content: 'imgref://storyboard', mimeType: 'image/png' },
+        { content: 'https://example.com/remote.png' },
+      ],
+    } }]);
+    expect(new Set(await elementStore.collectAllImageRefs())).toEqual(new Set(['imgref://animation', 'imgref://storyboard']));
+  });
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

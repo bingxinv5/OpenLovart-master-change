@@ -21,10 +21,25 @@ import {
   workerDataUrlToBlob,
 } from './image-worker-bridge';
 import { decodeDataUrlBytes } from './data-url';
+import { normalizeImageBlobType } from './image-file-format';
+import { readGifMetadata, type GifMetadata } from './gif-metadata';
 
 const DB_NAME = 'lovart_images';
 const DB_VERSION = 1;
 const STORE_NAME = 'blobs';
+const nativePreviewImages = new Map<string, boolean>();
+export interface ImageAnimationSource {
+  content: string;
+  metadata: GifMetadata;
+}
+const animationSources = new Map<string, Promise<ImageAnimationSource | null>>();
+const lodGenerationTasks = new Map<string, Promise<void>>();
+let activeGifPreviews = 0;
+const waitingGifPreviews: Array<() => void> = [];
+
+function needsNativePreview(blob: Blob): boolean {
+  return blob.type === 'image/gif' || blob.type.startsWith('image/svg+xml');
+}
 
 export type ImageStorageErrorCode = 'quota-exceeded' | 'write-failed';
 
@@ -143,6 +158,7 @@ function openDB(): Promise<IDBDatabase> {
 
 const _blobUrlCache = new Map<string, string>();
 const _blobSizeCache = new Map<string, number>();
+const _cachePins = new Map<string, number>();
 const _lruOrder: string[] = [];
 let _currentCacheBytes = 0;
 
@@ -163,8 +179,10 @@ function demoteLRU(id: string): void {
 }
 
 function evictLRU(): void {
-  while (_currentCacheBytes > MAX_CACHE_BYTES && _lruOrder.length > 0) {
+  let remaining = _lruOrder.length;
+  while (_currentCacheBytes > MAX_CACHE_BYTES && remaining-- > 0) {
     const evictId = _lruOrder.shift()!;
+    if (_cachePins.has(evictId)) { _lruOrder.push(evictId); continue; }
     const url = _blobUrlCache.get(evictId);
     if (url) URL.revokeObjectURL(url);
     _blobUrlCache.delete(evictId);
@@ -172,6 +190,52 @@ function evictLRU(): void {
     _currentCacheBytes -= size;
     _blobSizeCache.delete(evictId);
   }
+}
+
+function retainCacheKeys(keys: string[]): () => void {
+  for (const key of keys) _cachePins.set(key, (_cachePins.get(key) || 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const key of keys) {
+      const pins = (_cachePins.get(key) || 1) - 1;
+      if (pins) _cachePins.set(key, pins);
+      else _cachePins.delete(key);
+    }
+    evictLRU();
+  };
+}
+
+export interface ImagePreviewResource {
+  url: string;
+  resolvedLevel: number | null;
+  release: () => void;
+}
+
+/** Keep mounted preview URLs valid while unrelated images churn through the LRU. */
+export async function acquireImageStaticPreview(content: string, displayPixels: number): Promise<ImagePreviewResource | null> {
+  if (!isImageRef(content)) return null;
+  const id = getRefId(content);
+  const releaseLoading = retainCacheKeys([id, ...LOD_LEVELS.map(level => lodKey(id, level))]);
+  try {
+    const preview = await getImageStaticPreview(content, displayPixels);
+    if (!preview) return null;
+    const key = preview.resolvedLevel === null ? id : lodKey(id, preview.resolvedLevel);
+    return { ...preview, release: retainCacheKeys([key]) };
+  } finally { releaseLoading(); }
+}
+
+/** Acquire only when playback is granted; idle GIFs keep no decoded original image mounted. */
+export async function acquireOriginalImagePreview(content: string): Promise<ImagePreviewResource | null> {
+  if (!isImageRef(content)) return null;
+  const release = retainCacheKeys([getRefId(content)]);
+  try {
+    const url = await getImageBlobUrl(content);
+    if (url) return { url, resolvedLevel: null, release };
+    release();
+    return null;
+  } catch (error) { release(); throw error; }
 }
 
 // ── Data Conversion ───────────────────────────────────────
@@ -217,7 +281,7 @@ function scheduleBackgroundTask(task: () => Promise<void>): void {
     return;
   }
 
-  window.setTimeout(run, 16);
+  setTimeout(run, 16);
 }
 
 async function putBlob(imageId: string, blob: Blob): Promise<void> {
@@ -299,10 +363,15 @@ export async function saveImage(dataUrl: string, id?: string): Promise<string> {
     } catch {
       blob = dataUrlToBlob(dataUrl); // fallback
     }
+    blob = await normalizeImageBlobType(blob);
     await putBlob(imageId, blob);
+    nativePreviewImages.set(imageId, needsNativePreview(blob));
 
     // 异步在 Worker 线程生成 LOD 缩略图（不阻塞主线程渲染和交互）
-    scheduleBackgroundTask(() => generateLODThumbsViaWorker(imageId, dataUrl));
+    if (!blob.type.startsWith('image/svg+xml')) scheduleBackgroundTask(async () => {
+      const input = blob.type === 'image/gif' ? { buffer: await blob.arrayBuffer(), mime: blob.type } : dataUrl;
+      await generateLODThumbsViaWorker(imageId, input);
+    });
 
     return makeRef(imageId);
   } catch (err) {
@@ -321,10 +390,12 @@ export async function saveImageBlob(blob: Blob, id?: string): Promise<string> {
 
   const imageId = id || uuidv4();
   try {
+    blob = await normalizeImageBlobType(blob);
     await putBlob(imageId, blob);
+    nativePreviewImages.set(imageId, needsNativePreview(blob));
 
     const mime = blob.type || 'image/png';
-    scheduleBackgroundTask(async () => {
+    if (!blob.type.startsWith('image/svg+xml')) scheduleBackgroundTask(async () => {
       const buffer = await blob.arrayBuffer();
       await generateLODThumbsViaWorker(imageId, { buffer, mime });
     });
@@ -383,13 +454,26 @@ async function generateLODThumbsViaWorker(
   input: string | { buffer: ArrayBuffer; mime: string },
 ): Promise<void> {
   if (typeof window === 'undefined') return;
+  const pending = lodGenerationTasks.get(imageId);
+  if (pending) return pending;
+  const task = generateAndStoreLodThumbs(imageId, input);
+  lodGenerationTasks.set(imageId, task);
+  try { await task; } finally { lodGenerationTasks.delete(imageId); }
+}
+
+async function generateAndStoreLodThumbs(imageId: string, input: string | { buffer: ArrayBuffer; mime: string }): Promise<void> {
+  const gif = typeof input !== 'string' && input.mime === 'image/gif';
+  if (gif) {
+    if (activeGifPreviews >= 2) await new Promise<void>(resolve => waitingGifPreviews.push(resolve));
+    else activeGifPreviews++;
+  }
 
   try {
     // 在 Worker 线程中完成：createImageBitmap → OffscreenCanvas 缩放 → JPEG 编码
     const lodResult = await workerGenerateLOD(
       imageId,
       input,
-      LOD_LEVELS as unknown as number[],
+      gif ? [64, 256, 512, 2048] : LOD_LEVELS as unknown as number[],
       LOD_QUALITY,
     );
 
@@ -411,7 +495,68 @@ async function generateLODThumbsViaWorker(
     });
   } catch (err) {
     console.warn('[ImageStore] Worker LOD generation failed:', err);
+  } finally {
+    if (gif) {
+      const next = waitingGifPreviews.shift();
+      if (next) next();
+      else activeGifPreviews--;
+    }
   }
+}
+
+/** Resolve animation facts once; callers never need to expand animation pixels. */
+export function getImageAnimationSource(content: string): Promise<ImageAnimationSource | null> {
+  const cached = animationSources.get(content);
+  if (cached) return cached;
+  const load = async (): Promise<ImageAnimationSource | null> => {
+    const storedId = isImageRef(content) ? getRefId(content) : null;
+    let blob = storedId ? await getBlobByKey(storedId) : await fetch(content).then(response => {
+      if (!response.ok) throw new Error('GIF source unavailable');
+      return response.blob();
+    });
+    if (!blob) return null;
+    blob = await normalizeImageBlobType(blob);
+    if (storedId) nativePreviewImages.set(storedId, needsNativePreview(blob));
+    if (blob.type !== 'image/gif') return null;
+    const metadata = readGifMetadata(new Uint8Array(await blob.arrayBuffer()));
+    if (!metadata) return null;
+    const ref = storedId ? content : await saveImageBlob(blob);
+    return { content: ref, metadata };
+  };
+  const task = load().catch(() => {
+    animationSources.delete(content);
+    return null;
+  });
+  animationSources.set(content, task);
+  // Only facts and refs are retained here; pixels and object URLs have their own budgets.
+  if (animationSources.size > 2048) animationSources.delete(animationSources.keys().next().value!);
+  return task;
+}
+
+/** A static first-frame preview, even when the source is an animated GIF. Original/export APIs are unchanged. */
+export async function getImageStaticPreview(content: string, displayPixels: number): Promise<{ url: string; resolvedLevel: number | null } | null> {
+  const source = await getImageAnimationSource(content);
+  if (!source) return getImageBlobUrlWithLODResolution(content, displayPixels);
+  const id = getRefId(source.content);
+  const keys = getImageLookupCandidateKeys(id, selectLODLevel(displayPixels)).filter(key => key !== id);
+  const lookup = async () => {
+    for (const key of keys) {
+      const cached = _blobUrlCache.get(key);
+      if (cached) {
+        touchLRU(key);
+        return { url: cached, resolvedLevel: parseLodLevelFromKey(key) };
+      }
+      const blob = await getBlobByKey(key);
+      if (blob) return { url: cacheBlobUrl(key, blob), resolvedLevel: parseLodLevelFromKey(key) };
+    }
+    return null;
+  };
+  const existing = await lookup();
+  if (existing) return existing;
+  const original = await getBlobByKey(id);
+  if (!original) return null;
+  await generateLODThumbsViaWorker(id, { buffer: await original.arrayBuffer(), mime: 'image/gif' });
+  return lookup();
 }
 
 /**
@@ -513,6 +658,27 @@ export async function getImageBlobUrlWithLODResolution(
   }
 
   const id = getRefId(content);
+  if (nativePreviewImages.get(id)) {
+    const cached = _blobUrlCache.get(id);
+    if (cached) {
+      touchLRU(id);
+      return { url: cached, resolvedLevel: null };
+    }
+  }
+  let original: Blob | null = null;
+  if (!nativePreviewImages.has(id)) {
+    original = await getBlobByKey(id);
+    if (original) {
+      original = await normalizeImageBlobType(original);
+      nativePreviewImages.set(id, needsNativePreview(original));
+    }
+  }
+  if (nativePreviewImages.get(id)) {
+    original ??= await getBlobByKey(id);
+    if (!original) return null;
+    original = await normalizeImageBlobType(original);
+    return { url: cacheBlobUrl(id, original), resolvedLevel: null };
+  }
   const lodLevel = selectLODLevel(displayPixels);
 
   const preferredCacheKey = lodLevel === null ? id : lodKey(id, lodLevel);
@@ -618,6 +784,8 @@ export async function getImageDataUrl(content: string): Promise<string | null> {
 export async function deleteImage(ref: string): Promise<void> {
   if (!isImageRef(ref)) return;
   const id = getRefId(ref);
+  nativePreviewImages.delete(id);
+  animationSources.delete(ref);
   const keys = [id, ...LOD_LEVELS.map((level) => lodKey(id, level))];
 
   for (const key of keys) {
@@ -666,6 +834,8 @@ export async function cleanupUnusedImages(usedRefs: Iterable<string>): Promise<n
     if (orphanIds.length === 0) return 0;
 
     const keysToDelete = orphanIds.flatMap((id) => [id, ...LOD_LEVELS.map((level) => lodKey(id, level))]);
+    animationSources.clear();
+    for (const id of orphanIds) nativePreviewImages.delete(id);
     for (const key of keysToDelete) {
       releaseCachedUrl(key);
     }
@@ -755,6 +925,10 @@ export const imageStore: IImageStore = {
   makeRef,
   saveImage,
   saveImageBlob,
+  getImageAnimationSource,
+  getImageStaticPreview,
+  acquireImageStaticPreview,
+  acquireOriginalImagePreview,
   getImageBlobUrlWithLOD,
   getImageBlobUrlWithLODResolution,
   inspectImageStoredLodLevels,

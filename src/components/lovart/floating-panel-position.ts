@@ -85,7 +85,10 @@ export function resolveFloatingPanelScreenPosition({
     viewportWidth,
     viewportHeight,
     gap = 20,
+    aboveGap = gap,
     margin = 16,
+    marginLeft = margin,
+    marginTop = margin,
 }: {
     anchor: FloatingPanelAnchorRect;
     viewport: CanvasVisualViewport;
@@ -95,7 +98,10 @@ export function resolveFloatingPanelScreenPosition({
     viewportWidth?: number;
     viewportHeight?: number;
     gap?: number;
+    aboveGap?: number;
     margin?: number;
+    marginLeft?: number;
+    marginTop?: number;
 }): FloatingPanelScreenPosition {
     const visualWidth = Math.max(0, panelWidth) * panelScale;
     const visualHeight = Math.max(0, panelHeight) * panelScale;
@@ -106,23 +112,23 @@ export function resolveFloatingPanelScreenPosition({
     const requestedLeft = anchorLeft + anchorWidth / 2 - visualWidth / 2;
 
     const left = Number.isFinite(viewportWidth) && (viewportWidth ?? 0) > 0
-        ? Math.max(margin, Math.min(requestedLeft, Math.max(margin, (viewportWidth as number) - visualWidth - margin)))
+        ? Math.max(marginLeft, Math.min(requestedLeft, Math.max(marginLeft, (viewportWidth as number) - visualWidth - margin)))
         : requestedLeft;
 
     const belowTop = anchorTop + anchorHeight + gap;
-    const aboveTop = anchorTop - visualHeight - gap;
+    const aboveTop = anchorTop - visualHeight - aboveGap;
     let top = belowTop;
     let placement: FloatingPanelScreenPosition['placement'] = 'below';
 
     if (Number.isFinite(viewportHeight) && (viewportHeight ?? 0) > 0 && visualHeight > 0) {
         const height = viewportHeight as number;
         const spaceBelow = height - margin - belowTop;
-        const spaceAbove = anchorTop - gap - margin;
+        const spaceAbove = anchorTop - aboveGap - marginTop;
         if (visualHeight > spaceBelow && spaceAbove > spaceBelow) {
             top = aboveTop;
             placement = 'above';
         }
-        top = Math.max(margin, Math.min(top, Math.max(margin, height - visualHeight - margin)));
+        top = Math.max(marginTop, Math.min(top, Math.max(marginTop, height - visualHeight - margin)));
     }
 
     return { left, top, placement };

@@ -21,6 +21,36 @@ function createRequest(taskId: string, headers: Record<string, string> = {}) {
 describe('image-status route', () => {
     afterEach(() => {
         vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+    });
+
+    it('returns a local model PNG data URL from the queued service', async () => {
+        vi.stubEnv('LOCAL_IMAGE_SERVICE_URL', 'http://127.0.0.1:18234');
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+            id: 'job_abc_001', status: 'completed', imageData: `data:image/png;base64,${png}`,
+        }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+        const response = await GET(createRequest('local-image:job_abc_001', {
+            'x-ai-provider': 'qwen-local', 'x-ai-api-key': '', 'x-ai-base-url': 'https://example.com',
+        }));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ status: 'completed', imageData: `data:image/png;base64,${png}` });
+        expect(fetchSpy.mock.calls[0]?.[0]).toBe('http://127.0.0.1:18234/v1/jobs/job_abc_001');
+    });
+
+    it('reports a lost local model job without falling through to cloud providers', async () => {
+        vi.stubEnv('LOCAL_IMAGE_SERVICE_URL', 'http://127.0.0.1:18234');
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 404 }));
+        const response = await GET(createRequest('local-image:job_lost', { 'x-ai-api-key': '' }));
+        expect(await response.json()).toEqual({ status: 'failed', error: '本机生图任务已失效，请重新生成' });
+    });
+
+    it('fails an in-flight legacy Qwen task after migrating services', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const response = await GET(createRequest('qwen-local:job_old'));
+        expect(await response.json()).toEqual({ status: 'failed', error: '旧版本机任务已失效，请重新生成' });
+        expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it('recovers completed MagicAPI image tasks from platform log-shaped responses', async () => {
@@ -76,7 +106,7 @@ describe('image-status route', () => {
     });
 
     it('reports local MagicAPI bridge tasks as processing while the platform task id is still pending', async () => {
-        const taskId = createMagicApiLocalImageJob(() => new Promise(() => {}));
+        const taskId = await createMagicApiLocalImageJob(() => new Promise(() => {}));
 
         const response = await GET(createRequest(taskId));
 
@@ -88,13 +118,14 @@ describe('image-status route', () => {
     });
 
     it('returns completed results from local MagicAPI bridge tasks', async () => {
-        const taskId = createMagicApiLocalImageJob(async () => ({
+        const taskId = await createMagicApiLocalImageJob(async () => ({
             data: {
                 data: [{ url: 'https://example.com/local-bridge-result.png' }],
             },
         }));
-        await Promise.resolve();
-        await Promise.resolve();
+        await vi.waitFor(async () => {
+            expect((await (await GET(createRequest(taskId))).json()).status).toBe('completed');
+        });
 
         const response = await GET(createRequest(taskId));
 

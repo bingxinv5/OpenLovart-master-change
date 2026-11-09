@@ -1,8 +1,39 @@
 import { validateStoryboardDuration, validateStoryboardShotCode } from '@/lib/storyboard-utils';
 import type { CanvasElement } from './canvas-types';
+import { isGeekNowImage26Model } from '@/lib/geeknow-image';
+
+const STATIC_IMAGE_FORMAT_LABELS: Record<string, string> = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP' };
+
+export function buildGeekNowImageSettingChips(element: Partial<CanvasElement>, completed = false) {
+    const chips: string[] = [];
+    const gif = completed && element.mediaMimeType ? element.mediaMimeType === 'image/gif' : element.selectedOutputFormat === 'gif';
+    if (gif) {
+        const frames = completed ? element.mediaFrameCount : element.selectedFrameCount;
+        chips.push(completed && element.mediaAnimated === false ? `GIF · 静态（${frames ?? 1} 帧）` : `GIF · ${frames ?? 9} 帧`);
+        if (completed && element.mediaDurationMs) chips.push(`${element.mediaDurationMs}ms 总时长`);
+        else chips.push(`${element.selectedFrameDurationMs ?? 200}ms/帧`);
+        chips.push(completed && element.mediaNaturalWidth && element.mediaNaturalHeight
+            ? `${element.mediaNaturalWidth}×${element.mediaNaturalHeight}` : '自动画幅');
+    } else {
+        chips.push(completed ? STATIC_IMAGE_FORMAT_LABELS[element.mediaMimeType || ''] || 'PNG' : 'PNG');
+        if (completed && element.mediaNaturalWidth && element.mediaNaturalHeight) {
+            chips.push(`${element.mediaNaturalWidth}×${element.mediaNaturalHeight}`);
+        }
+        if (element.selectedOutputFormat === 'gif') chips.push('GIF 静态回退');
+        else if (element.selectedImageSize) chips.push(`请求 ${element.selectedImageSize}`);
+    }
+    if (element.selectedImageQuality && element.selectedImageQuality !== 'auto') chips.push(`质量 ${element.selectedImageQuality}`);
+    return chips;
+}
 
 export function buildImageMetaChips(element: CanvasElement) {
+    if (isGeekNowImage26Model(element.selectedModel)) {
+        return [element.selectedModel!, ...buildGeekNowImageSettingChips(element, true)];
+    }
     const chips: string[] = [];
+    if (element.mediaMimeType === 'image/gif') {
+        chips.push(element.mediaAnimated ? `GIF · ${element.mediaFrameCount ?? '?'} 帧` : 'GIF · 静态');
+    }
     if (element.selectedModel?.trim()) {
         const raw = element.selectedModel.trim();
         const short = raw.length > 16 ? raw.replace(/^.*?([a-z0-9]+-[a-z0-9-]+)$/i, '$1').replace(/^models[/-]/, '') : raw;

@@ -25,6 +25,7 @@ interface GeneratorStatusInput {
     isGeneratingTask: boolean;
     progress: number;
     error: string | null;
+    indeterminate?: boolean;
 }
 
 const ACCENT_STYLES: Record<GeneratorKind, {
@@ -53,6 +54,7 @@ export function getGeneratorStatusState({
     isGeneratingTask,
     progress,
     error,
+    indeterminate = false,
 }: GeneratorStatusInput): GeneratorStatusState {
     const noun = kind === 'image' ? '图片' : '视频';
 
@@ -77,10 +79,18 @@ export function getGeneratorStatusState({
             badgeLabel: '提交中',
             title: `正在提交${noun}生成请求`,
             description: '请求已发出，结果会显示在当前生成器位置。',
-            progress: 8,
-            showProgress: true,
+            progress: 0,
+            showProgress: false,
             buttonLabel: '提交中...',
             buttonBusy: true,
+        };
+    }
+
+    if (isGeneratingTask && indeterminate) {
+        return {
+            tone: 'running', showStatus: true, badgeLabel: '生成中',
+            title: `正在生成${noun}`, description: '服务商正在处理，完成后会自动显示结果。',
+            progress: 0, showProgress: false, buttonLabel: '生成中', buttonBusy: true,
         };
     }
 
@@ -91,8 +101,8 @@ export function getGeneratorStatusState({
             badgeLabel: '排队中',
             title: `${noun}任务已创建`,
             description: `正在等待${noun}服务开始处理，结果会显示在当前位置。`,
-            progress: 6,
-            showProgress: true,
+            progress: 0,
+            showProgress: false,
             buttonLabel: '排队中...',
             buttonBusy: true,
         };
@@ -105,7 +115,7 @@ export function getGeneratorStatusState({
             badgeLabel: '生成中',
             title: `正在生成${noun}`,
             description: kind === 'image' ? '正在渲染内容与细节，完成后会显示在当前位置。' : '正在生成镜头与时序内容，完成后会显示在当前位置。',
-            progress: Math.max(progress, 10),
+            progress,
             showProgress: true,
             buttonLabel: `生成中${progress > 0 ? ` ${progress}%` : '...'}`,
             buttonBusy: true,

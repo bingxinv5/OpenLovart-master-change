@@ -23,6 +23,7 @@ import {
   GENERATION_POLLING_CONFIG,
   getGenerationPollingDelay,
   getGenerationPollingStrategy,
+  getGenerationTaskPollingTimeouts,
   pollGenerationTask,
   requestImageGeneration,
 } from './ai-client';
@@ -48,6 +49,19 @@ describe('generation polling strategy', () => {
 
   it('keeps a longer retry window for transient video status errors', () => {
     expect(GENERATION_POLLING_CONFIG.videoRetryableErrorTimeoutMs).toBe(15 * 60 * 1000);
+  });
+
+  it('keeps queued local image jobs alive across long 2K jobs', () => {
+    const taskId = 'local-image:job_abc_123';
+    const strategy = getGenerationPollingStrategy('image', {}, taskId);
+
+    expect(getGenerationPollingDelay('image', 20 * 60 * 1000, false, taskId)).toBe(5_000);
+    expect(getGenerationTaskPollingTimeouts('image', taskId)).toEqual({
+      staleTimeoutMs: 4 * 60 * 60 * 1000,
+      hardTimeoutMs: 4 * 60 * 60 * 1000,
+    });
+    expect(strategy.maxAttempts).toBe(2880);
+    expect(getGenerationTaskPollingTimeouts('image', 'cloud-task').hardTimeoutMs).toBe(12 * 60 * 1000);
   });
 });
 
@@ -116,6 +130,12 @@ describe('requestImageGeneration', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('forwards the complete GeekNow GIF contract from the resolved request', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ taskId: 'magicapi-local:gif-test', status: 'pending' }), { status: 200 }));
+    await requestImageGeneration({ prompt: 'loop', model: 'gpt-image-2.6-flare', outputFormat: 'gif', frameCount: 12, frameDurationMs: 120, quality: 'max', referenceImages: ['data:image/png;base64,cmVm'] });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ model: 'gpt-image-2.6-flare', outputFormat: 'gif', frameCount: 12, frameDurationMs: 120, quality: 'max', referenceImages: ['data:image/png;base64,cmVm'] });
   });
 
   it('forces gpt-image-2 through the async proxy path', async () => {

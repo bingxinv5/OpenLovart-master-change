@@ -12,6 +12,22 @@ const anchor = {
 };
 
 describe('resolveFloatingPanelScreenPosition', () => {
+    it('keeps image panels clear of the persistent left tools and top navigation', () => {
+        const position = resolveFloatingPanelScreenPosition({ anchor: { x: 188, y: 151, width: 400, height: 400 },
+            viewport: { scale: 1, pan: { x: 0, y: 0 } }, panelWidth: 620, panelHeight: 240, panelScale: 1.16,
+            viewportWidth: 1344, viewportHeight: 1244, marginLeft: 80, marginTop: 64 });
+        expect(position.left).toBe(80);
+        expect(position.top).toBeGreaterThanOrEqual(64);
+        expect(position.left + 620 * 1.16).toBeLessThanOrEqual(1344 - 16);
+    });
+    it('leaves space for the image toolbar when the prompt panel flips above', () => {
+        const position = resolveFloatingPanelScreenPosition({ anchor: { x: 500, y: 800, width: 200, height: 100 },
+            viewport: { scale: 1, pan: { x: 0, y: 0 } }, panelWidth: 620, panelHeight: 200,
+            viewportWidth: 1440, viewportHeight: 960, aboveGap: 64 });
+        expect(position.placement).toBe('above');
+        expect(position.top + 200).toBe(736);
+        expect(position.top + 200).toBeLessThan(800 - 48);
+    });
     it('tracks the current visual pan without changing panel scale', () => {
         const initial = resolveFloatingPanelScreenPosition({
             anchor,

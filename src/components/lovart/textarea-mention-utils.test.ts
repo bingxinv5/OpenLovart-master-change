@@ -199,6 +199,14 @@ describe('removeMentionToken', () => {
     it('ignores empty tokens', () => {
         expect(removeMentionToken('@图1 这是主角', '   ')).toBe('@图1 这是主角');
     });
+
+    it('preserves unrelated spacing, punctuation, and blank lines', () => {
+        expect(removeMentionToken('甲  乙 @图1\n\n丙，,', '@图1')).toBe('甲  乙\n\n丙，,');
+    });
+
+    it('does not remove a shorter numbered token from a longer one', () => {
+        expect(removeMentionToken('@图10 和 @图1', '@图1')).toBe('@图10 和');
+    });
 });
 
 describe('removeMentionTokens', () => {

@@ -14,6 +14,7 @@
  *    - 非幂等付费同步提交（如 MagicAPI 生图）→ 不自动重提，避免重复扣费
  */
 
+import type { ImageOutputSettings } from '@/lib/geeknow-image';
 import type { AiProviderId } from '@/lib/ai-providers';
 
 const STORAGE_KEY = 'lovart_active_generations';
@@ -29,7 +30,7 @@ export interface PendingGeneration {
     longRunningSince?: number;
 }
 
-export interface PendingSubmission {
+export interface PendingSubmission extends ImageOutputSettings {
     prompt: string;
     model: string;
     providerId?: AiProviderId;

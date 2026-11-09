@@ -1,3 +1,5 @@
+import { getLocalImageModel } from './local-image-models';
+
 export type ImageGenerationModelBranch = 'standard' | 'openai-gpt-image' | 'grok' | 'domestic';
 
 // The 2.5 variants provisionally share the existing GeekNow GPT Image 2 profile.
@@ -624,6 +626,8 @@ export function shouldUseDomesticImageBatching(model: unknown): boolean {
 }
 
 export function getMaxReferenceImagesForImageModel(model: unknown): number {
+  const localModel = getLocalImageModel(model);
+  if (localModel) return localModel.maxReferenceImages;
   return isNonEmptyString(model) && EXTENDED_REFERENCE_IMAGE_MODELS.has(model)
     ? EXTENDED_MAX_REFERENCE_IMAGES
     : DEFAULT_MAX_REFERENCE_IMAGES;

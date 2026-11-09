@@ -14,7 +14,7 @@ export async function decodeWorkerImage(
   mime: string,
 ): Promise<DecodedWorkerImage> {
   const DecoderCtor = (globalThis as { ImageDecoder?: new (input: { data: Uint8Array; type: string }) => {
-    decode: () => Promise<{ image: { codedWidth?: number; codedHeight?: number; displayWidth?: number; displayHeight?: number; close?: () => void } }>;
+    decode: (options?: { frameIndex: number }) => Promise<{ image: { codedWidth?: number; codedHeight?: number; displayWidth?: number; displayHeight?: number; close?: () => void } }>;
     close?: () => void;
   } }).ImageDecoder;
 
@@ -23,7 +23,7 @@ export async function decodeWorkerImage(
       data: new Uint8Array(buffer),
       type: mime || 'image/png',
     });
-    const { image } = await decoder.decode();
+    const { image } = await decoder.decode({ frameIndex: 0 });
     return {
       source: image as CanvasImageSource,
       width: image.displayWidth ?? image.codedWidth ?? 0,

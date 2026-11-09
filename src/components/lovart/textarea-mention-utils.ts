@@ -224,12 +224,53 @@ export function normalizeMentionText(value: string): string {
         .trim();
 }
 
+export function replacePromptTokenMatches(
+    value: string,
+    pattern: RegExp,
+    replacementForMatch: (match: RegExpMatchArray) => string | null,
+): string {
+    let result = value;
+    const matches = [...value.matchAll(pattern)];
+
+    for (let index = matches.length - 1; index >= 0; index -= 1) {
+        const match = matches[index];
+        const replacement = replacementForMatch(match);
+        if (replacement === null || replacement === match[0]) {
+            continue;
+        }
+
+        const start = match.index;
+        const before = result.slice(0, start);
+        const after = result.slice(start + match[0].length);
+        if (replacement) {
+            result = before + replacement + after;
+            continue;
+        }
+
+        // Remove only the separator attached to this token. Other spacing, punctuation,
+        // and blank lines belong to the user's prompt and must stay untouched.
+        if (!before || before.endsWith('\n')) {
+            result = before + after.replace(/^[ \t]*(?:\n)?/, '');
+        } else if (/^[ \t]*\n/.test(after)) {
+            result = before.replace(/[ \t]+$/, '') + after.replace(/^[ \t]+/, '');
+        } else if (!after) {
+            result = before.replace(/[ \t]+$/, '');
+        } else if (/[ \t]$/.test(before) && /^[ \t]/.test(after)) {
+            result = before + after.slice(1);
+        } else {
+            result = before + after;
+        }
+    }
+
+    return result;
+}
+
 export function removeMentionToken(value: string, token: string): string {
     if (!token.trim()) {
         return value;
     }
 
-    return normalizeMentionText(value.replace(new RegExp(`${escapeTokenForRegExp(token)}[ \\t]*`, 'g'), ''));
+    return replacePromptTokenMatches(value, new RegExp(`${escapeTokenForRegExp(token)}(?!\\d)`, 'g'), () => '');
 }
 
 export function removeMentionTokens(value: string, tokens: string[]): string {

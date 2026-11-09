@@ -1,5 +1,6 @@
 "use client";
 
+import type { ImageOutputFormat } from '@/lib/geeknow-image';
 import { useEffect } from 'react';
 
 export type GeneratorCanvasElement = {
@@ -21,6 +22,9 @@ export type GeneratorCanvasElement = {
 	selectedGenerateCount?: number;
 	selectedImageSize?: string;
 	selectedImageQuality?: string;
+	selectedOutputFormat?: ImageOutputFormat;
+	selectedFrameCount?: number;
+	selectedFrameDurationMs?: number;
 	selectedDuration?: string;
 	selectedEnhancePrompt?: boolean;
 	selectedDomesticMode?: string;

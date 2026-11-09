@@ -7,6 +7,7 @@
 
 import type { SaveFilePicker, FilePickerHandle } from './canvas-runtime-types';
 import { readImageDimensions } from './canvas-media-utils';
+import { normalizeImageBlobType } from '@/lib/image-file-format';
 
 // ── File Download / Save Utilities ───────────────────────────
 
@@ -22,7 +23,11 @@ export function triggerBrowserDownload(blob: Blob, filename: string) {
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 }
 
-export async function saveBlobToLocalFile(blob: Blob, filename: string): Promise<'picker' | 'download' | 'cancelled'> {
+export async function saveBlobToLocalFile(blob: Blob, filename: string, mode: 'download' | 'save-as' = 'save-as'): Promise<'picker' | 'download' | 'cancelled'> {
+    if (mode === 'download') {
+        triggerBrowserDownload(blob, filename);
+        return 'download';
+    }
     const win = window as Window & { showSaveFilePicker?: SaveFilePicker };
     const canUsePicker = typeof win.showSaveFilePicker === 'function'
         && (typeof window.isSecureContext === 'undefined' || window.isSecureContext);
@@ -72,6 +77,7 @@ export function formatBytes(bytes: number): string {
 }
 
 export function inferExtension(blob: Blob, fallback: string): string {
+    if (blob.type.includes('svg')) return 'svg';
     if (blob.type.includes('png')) return 'png';
     if (blob.type.includes('jpeg') || blob.type.includes('jpg')) return 'jpg';
     if (blob.type.includes('webp')) return 'webp';
@@ -79,6 +85,18 @@ export function inferExtension(blob: Blob, fallback: string): string {
     if (blob.type.includes('mp4')) return 'mp4';
     if (blob.type.includes('webm')) return 'webm';
     return fallback;
+}
+
+export async function prepareImageExport(blob: Blob, format: 'original' | 'png' | 'png-requested' | 'jpg' | 'svg', requestedDimensions?: { width: number; height: number }): Promise<{ blob: Blob; extension: string }> {
+    const original = await normalizeImageBlobType(blob);
+    if (format === 'original') return { blob: original, extension: inferExtension(original, 'png') };
+    if (format === 'svg') return { blob: await buildSvgExportBlob(original), extension: 'svg' };
+    if (format === 'png-requested') {
+        if (!requestedDimensions) throw new Error('没有有效的请求尺寸');
+        return { blob: await convertImageBlobToRasterBlob(original, 'image/png', requestedDimensions), extension: 'png' };
+    }
+    const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
+    return { blob: original.type === mime ? original : await convertImageBlobToRasterBlob(original, mime), extension: format };
 }
 
 export async function blobToDataUrl(blob: Blob): Promise<string> {
@@ -90,7 +108,7 @@ export async function blobToDataUrl(blob: Blob): Promise<string> {
     });
 }
 
-export async function convertImageBlobToRasterBlob(blob: Blob, mimeType: 'image/png' | 'image/jpeg'): Promise<Blob> {
+export async function convertImageBlobToRasterBlob(blob: Blob, mimeType: 'image/png' | 'image/jpeg', outputDimensions?: { width: number; height: number }): Promise<Blob> {
     const objectUrl = URL.createObjectURL(blob);
 
     try {
@@ -103,8 +121,8 @@ export async function convertImageBlobToRasterBlob(blob: Blob, mimeType: 'image/
         });
 
         const canvas = document.createElement('canvas');
-        canvas.width = dimensions.width;
-        canvas.height = dimensions.height;
+        canvas.width = outputDimensions?.width ?? dimensions.width;
+        canvas.height = outputDimensions?.height ?? dimensions.height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
             throw new Error('Failed to create export canvas context');
@@ -115,7 +133,10 @@ export async function convertImageBlobToRasterBlob(blob: Blob, mimeType: 'image/
             ctx.fillRect(0, 0, canvas.width, canvas.height);
         }
 
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const fit = Math.min(canvas.width / dimensions.width, canvas.height / dimensions.height);
+        const drawWidth = dimensions.width * fit;
+        const drawHeight = dimensions.height * fit;
+        ctx.drawImage(img, (canvas.width - drawWidth) / 2, (canvas.height - drawHeight) / 2, drawWidth, drawHeight);
 
         const converted = await new Promise<Blob | null>((resolve) => {
             canvas.toBlob(resolve, mimeType, mimeType === 'image/jpeg' ? 0.92 : undefined);

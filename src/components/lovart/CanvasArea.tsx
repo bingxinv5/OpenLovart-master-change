@@ -23,6 +23,7 @@ import { CanvasAreaViewportOverlays } from './CanvasAreaOverlays';
 import { CanvasAreaContentLayer } from './CanvasAreaContentLayer';
 import { resolveLowZoomOverviewActive } from './CanvasLowZoomOverviewLayer';
 import { CanvasZoomOverviewLayer } from './CanvasZoomOverviewLayer';
+import { observeCanvasImageAnimationMotion } from '@/lib/image-animation-playback';
 import { CanvasAreaHud } from './CanvasAreaHud';
 import {
     classifyReferenceConnectionTarget,
@@ -296,6 +297,11 @@ export const CanvasArea = React.memo(function CanvasArea({
     });
 
     const visibleElementsRef = useRef<CanvasElement[]>([]);
+
+    useEffect(() => {
+        const root = outerRef.current;
+        return root ? observeCanvasImageAnimationMotion(root) : undefined;
+    }, []);
 
     const requestImageDetailUpgrade = useCallback((elementId: string | null) => {
         if (!elementId) {
@@ -1547,7 +1553,8 @@ export const CanvasArea = React.memo(function CanvasArea({
             data-zoom-commit-count={zoomCommitCount}
             data-pan-render-mode={lowZoomOverviewActive ? 'overview' : 'detailed'}
             data-overview-elements={overviewElementCount}
-            className={`canvas-area-surface w-full h-full relative overflow-hidden ${isPanning ? 'is-panning' : canvasSelectMode ? 'cursor-crosshair' : activeTool === 'hand' ? 'cursor-grab' : activeTool === 'draw' ? 'cursor-crosshair' : activeTool === 'mark' ? 'cursor-crosshair' : activeTool === 'frame' ? 'cursor-crosshair' : ''}`}
+            // The camera owns scrolling; browser focus must not scroll the oversized world behind its overlays.
+            className={`canvas-area-surface w-full h-full relative overflow-clip ${isPanning ? 'is-panning' : canvasSelectMode ? 'cursor-crosshair' : activeTool === 'hand' ? 'cursor-grab' : activeTool === 'draw' ? 'cursor-crosshair' : activeTool === 'mark' ? 'cursor-crosshair' : activeTool === 'frame' ? 'cursor-crosshair' : ''}`}
             onMouseMove={handleCanvasMouseMoveWithReferenceDraft}
             onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
             onMouseDownCapture={(e) => {

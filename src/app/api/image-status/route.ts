@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { debugLog } from '@/lib/debug-log';
+import { isLegacyQwenTaskId, LOCAL_IMAGE_TASK_PREFIX, LEGACY_QWEN_TASK_PREFIX } from '@/lib/local-image-models';
+import { getLocalImageJobStatus } from '../_shared/local-image-service';
 import { DEFAULT_AI_PROVIDER_ID, isJieKouProvider, isMagicApiProvider, isMkeaiProvider, isVApiProvider } from '@/lib/ai-providers';
 import {
     getDefaultLocalImageJob,
@@ -16,7 +18,9 @@ import {
     isMagicApiLocalImageTaskId,
     isMagicApiPlatformImageTaskId,
     stripMagicApiImageTaskPrefix,
+    saveMagicApiLocalImageJob,
 } from '../_shared/magicapi-image-jobs';
+import { normalizeGeekNowImageResults, type GeekNowImageResult } from '../_shared/geeknow-image-results';
 import {
     getVApiLocalImageJob,
     isVApiImageTaskId,
@@ -50,8 +54,16 @@ export async function GET(request: NextRequest) {
         if (!taskId) {
             return NextResponse.json({ error: '缺少 taskId 参数' }, { status: 400 });
         }
+        if (taskId.startsWith(LOCAL_IMAGE_TASK_PREFIX)) {
+            return await getLocalImageJobStatus(taskId);
+        }
+        if (taskId.startsWith(LEGACY_QWEN_TASK_PREFIX)) {
+            return NextResponse.json({ status: 'failed', error: isLegacyQwenTaskId(taskId)
+                ? '旧版本机任务已失效，请重新生成'
+                : '本机生图任务号无效' });
+        }
 
-        const magicApiLocalJob = isMagicApiLocalImageTaskId(taskId) ? getMagicApiLocalImageJob(taskId) : null;
+        const magicApiLocalJob = isMagicApiLocalImageTaskId(taskId) ? await getMagicApiLocalImageJob(taskId) : null;
         const jieKouLocalJob = isJieKouLocalImageTaskId(taskId) ? getJieKouLocalImageJob(taskId) : null;
         const vApiLocalJob = isVApiLocalImageTaskId(taskId) ? getVApiLocalImageJob(taskId) : null;
         const mkeaiLocalJob = isMkeaiLocalImageTaskId(taskId) ? getMkeaiLocalImageJob(taskId) : null;
@@ -114,6 +126,10 @@ export async function GET(request: NextRequest) {
         }
 
         if (magicApiLocalJob?.status === 'completed') {
+            if (magicApiLocalJob.data.geeknowOutputFormat && !magicApiLocalJob.data.geeknowResult) {
+                const data = await validateGeekNowTaskResult(taskId, magicApiLocalJob);
+                return buildCompletedImageStatusResponse(data, request);
+            }
             return buildCompletedImageStatusResponse(magicApiLocalJob.data, request);
         }
         if (jieKouLocalJob?.status === 'completed') {
@@ -276,6 +292,21 @@ async function fetchJieKouImageStatus(params: { apiKey: string; baseUrl: string;
 }
 
 function buildCompletedImageStatusResponse(data: Record<string, unknown>, request: NextRequest) {
+    if (data.geeknowResult) {
+        const result = data.geeknowResult as GeekNowImageResult;
+        const origin = resolveRequestOrigin(request.headers, request.nextUrl.origin);
+        const images = result.images.map((image) => image.content.startsWith('data:') ? image.content
+            : proxyImageResultUrls({ imageUrl: image.content, imageData: null, images: [image.content] }, origin, { filenamePrefix: 'lovart-geeknow' }).imageUrl!);
+        return NextResponse.json({ status: 'completed', images,
+            imageUrl: images[0]?.startsWith('data:') ? null : images[0],
+            imageData: images[0]?.startsWith('data:') ? images[0] : null,
+            warning: result.warning,
+            media: result.images.map(image => ({ mimeType: image.mimeType, width: image.width, height: image.height,
+                frameCount: image.frameCount, durationMs: image.durationMs, loop: image.loop, animated: image.animated })),
+            auxiliary: result.auxiliary.map((artifact) => ({ ...artifact, content: artifact.content.startsWith('data:') ? artifact.content
+                : proxyImageResultUrls({ imageUrl: artifact.content, imageData: null, images: [artifact.content] }, origin, { filenamePrefix: 'lovart-geeknow-auxiliary' }).imageUrl })),
+        });
+    }
     const rawImageResult = extractImageResult(data);
     const imageResult = proxyImageResultUrls(rawImageResult, resolveRequestOrigin(request.headers, request.nextUrl.origin), {
         filenamePrefix: 'lovart-image-status',
@@ -301,6 +332,20 @@ function buildCompletedImageStatusResponse(data: Record<string, unknown>, reques
         imageData: imageResult.imageData,
         images: imageResult.images,
     });
+}
+
+const geekNowValidationTasks = new Map<string, Promise<Record<string, unknown>>>();
+
+function validateGeekNowTaskResult(taskId: string, job: Extract<Awaited<ReturnType<typeof getMagicApiLocalImageJob>>, { status: 'completed' }>) {
+    const existing = geekNowValidationTasks.get(taskId);
+    if (existing) return existing;
+    const validation = (async () => {
+        const data = await normalizeGeekNowImageResults(job.data, job.data.geeknowOutputFormat === 'gif' ? 'gif' : 'png');
+        await saveMagicApiLocalImageJob(taskId, { ...job, data, updatedAt: Date.now() });
+        return data;
+    })().finally(() => geekNowValidationTasks.delete(taskId));
+    geekNowValidationTasks.set(taskId, validation);
+    return validation;
 }
 
 async function fetchMagicApiImageStatus(params: { apiKey: string; baseUrl: string; taskId: string }) {

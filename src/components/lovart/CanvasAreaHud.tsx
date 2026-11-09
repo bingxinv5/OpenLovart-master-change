@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Eye, MousePointerClick } from 'lucide-react';
 import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
 import { ContextToolbar } from './ContextToolbar';
 import { MultiSelectionToolbar } from './MultiSelectionToolbar';
 import type { AlignmentDirection, DistributionAxis, LayoutSelectionMode } from './canvas-alignment';
-import type { CanvasElement, CanvasElementExportFormat } from './canvas-types';
+import type { CanvasElement, CanvasElementExportFormat, CanvasMediaSaveMode } from './canvas-types';
 import { buildFloatingPanelPositionClassName } from './floating-panel-position';
+import { useCanvasPopoverBounds } from './use-canvas-popover-bounds';
 
 function toHudPx(value: number | undefined) {
     return `${Number.isFinite(value) ? value : 0}px`;
@@ -74,7 +75,7 @@ interface CanvasAreaHudProps {
     onStoryboardSaved?: (id: string) => void;
     onDelete: (id: string) => void;
     onCopyElement?: (element: CanvasElement) => void;
-    onDownloadElement?: (element: CanvasElement, format?: CanvasElementExportFormat) => void;
+    onDownloadElement?: (element: CanvasElement, format?: CanvasElementExportFormat, mode?: CanvasMediaSaveMode) => void;
     onUseProjectReferenceImage?: (id: string) => void;
     onSaveAsProjectReference?: (element: CanvasElement) => void;
     onSendSelectionToChat?: (ids: string[]) => void;
@@ -170,6 +171,18 @@ export function CanvasAreaHud({
     onDeleteSelection,
 }: CanvasAreaHudProps) {
     const [contextToolbarOverlayOpen, setContextToolbarOverlayOpen] = useState(false);
+    const contextToolbarRef = useRef<HTMLDivElement>(null);
+    useCanvasPopoverBounds(contextToolbarRef, contextToolbarOverlayOpen);
+    const [contextToolbarWidth, setContextToolbarWidth] = useState(600);
+    useLayoutEffect(() => {
+        const toolbar = contextToolbarRef.current;
+        if (!toolbar) return;
+        const measure = () => setContextToolbarWidth(toolbar.offsetWidth);
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(toolbar);
+        return () => observer.disconnect();
+    }, [selectedElement?.id, selectedElement?.type, isDragging, isResizing, isPanning, isDrawing, isSelecting, canvasSelectMode, selectedIds.length]);
 
     useEffect(() => {
         setContextToolbarOverlayOpen(false);
@@ -195,10 +208,10 @@ export function CanvasAreaHud({
         ? `
 .${contextToolbarClassName} {
     position: absolute;
-    left: ${toHudPx((selectedElement.x + (selectedElement.width || 0) / 2) * scale + pan.x)};
-    top: ${toHudPx(Math.max(8, selectedElement.y * scale + pan.y - 48))};
+    left: clamp(${contextToolbarWidth / 2 + 80}px, ${toHudPx((selectedElement.x + (selectedElement.width || 0) / 2) * scale + pan.x)}, calc(100% - ${contextToolbarWidth / 2 + 16}px));
+    top: ${toHudPx(Math.max(64, selectedElement.y * scale + pan.y - 48))};
     transform: translateX(-50%);
-    z-index: ${contextToolbarOverlayOpen ? 150 : 100};
+    z-index: ${contextToolbarOverlayOpen ? 190 : 150};
     width: max-content;
 }
 `
@@ -240,6 +253,7 @@ export function CanvasAreaHud({
                 <div
                     className={contextToolbarClassName}
                     data-testid="canvas-context-toolbar"
+                    ref={contextToolbarRef}
                     data-overlay-open={contextToolbarOverlayOpen ? 'true' : 'false'}
                     onPointerDownCapture={onPointerDownCapture}
                     onMouseDownCapture={onMouseDownCapture}

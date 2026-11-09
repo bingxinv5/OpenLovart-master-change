@@ -157,9 +157,9 @@ describe('workbench-settings', () => {
 
   it('updates MagicAPI image defaults without changing the default provider defaults', () => {
     const updated = setImageDefaultsForProvider(normalizeWorkbenchSettings({}), 'magicapi', {
-      model: 'gpt-image-2-pro',
+      model: 'gpt-image-2.5-flare',
       aspectRatio: '16:9',
-      imageSize: '3840x2160',
+      imageSize: '2048x1152',
       quality: 'high',
       generateCount: 2,
     });
@@ -167,20 +167,21 @@ describe('workbench-settings', () => {
     expect(updated.imageDefaults.model).toBe('gemini-3.1-flash-image-preview');
     expect(getImageDefaultsForProvider(updated, 'bltcy').model).toBe('gemini-3.1-flash-image-preview');
     expect(getImageDefaultsForProvider(updated, 'magicapi')).toEqual({
-      model: 'gpt-image-2-pro',
+      model: 'gpt-image-2.5-flare',
       aspectRatio: '16:9',
-      imageSize: '3840x2160',
+      imageSize: '2048x1152',
       quality: 'high',
       generateCount: 2,
     });
   });
 
-  it('preserves MagicAPI-compatible image default models in provider-specific defaults', () => {
+  it.each(['doubao-seedream-5-0-260128', 'grok-4-2-image', 'gpt-image-2', 'gpt-image-2-pro'] as const)(
+    'migrates removed GeekNow model %s to a usable provider default', (model) => {
     const normalized = normalizeWorkbenchSettings({
       imageProviderDefaults: {
         magicapi: {
           ...DEFAULT_WORKBENCH_SETTINGS.imageProviderDefaults.magicapi,
-          model: 'gpt-image-2-pro',
+          model,
           aspectRatio: '16:9',
           imageSize: '3840x2160',
           quality: 'high',
@@ -190,9 +191,10 @@ describe('workbench-settings', () => {
 
     const magicDefaults = getImageDefaultsForProvider(normalized, 'magicapi');
     expect(normalized.imageDefaults.model).toBe('gemini-3.1-flash-image-preview');
-    expect(magicDefaults.model).toBe('gpt-image-2-pro');
-    expect(magicDefaults.imageSize).toBe('3840x2160');
-    expect(magicDefaults.quality).toBe('high');
+    expect(magicDefaults.model).toBe('gemini-3-pro-image-preview');
+    expect(magicDefaults.imageSize).toBe('2K');
+    expect(magicDefaults.quality).toBe('auto');
+    expect(magicDefaults.aspectRatio).toBe('16:9');
   });
 
   it('preserves MagicAPI GPT portrait widescreen defaults for provider-specific settings', () => {
@@ -200,26 +202,7 @@ describe('workbench-settings', () => {
       imageProviderDefaults: {
         magicapi: {
           ...DEFAULT_WORKBENCH_SETTINGS.imageProviderDefaults.magicapi,
-          model: 'gpt-image-2-pro',
-          aspectRatio: '9:21',
-          imageSize: '1440x3360',
-          quality: 'high',
-        },
-      },
-    });
-
-    const magicDefaults = getImageDefaultsForProvider(normalized, 'magicapi');
-    expect(magicDefaults.model).toBe('gpt-image-2-pro');
-    expect(magicDefaults.aspectRatio).toBe('9:21');
-    expect(magicDefaults.imageSize).toBe('1440x3360');
-  });
-
-  it('remaps removed MagicAPI GPT sizes to the remaining size for the same aspect ratio', () => {
-    const normalized = normalizeWorkbenchSettings({
-      imageProviderDefaults: {
-        magicapi: {
-          ...DEFAULT_WORKBENCH_SETTINGS.imageProviderDefaults.magicapi,
-          model: 'gpt-image-2-pro',
+          model: 'gpt-image-2.5-flare',
           aspectRatio: '9:21',
           imageSize: '960x2240',
           quality: 'high',
@@ -228,17 +211,36 @@ describe('workbench-settings', () => {
     });
 
     const magicDefaults = getImageDefaultsForProvider(normalized, 'magicapi');
-    expect(magicDefaults.model).toBe('gpt-image-2-pro');
+    expect(magicDefaults.model).toBe('gpt-image-2.5-flare');
     expect(magicDefaults.aspectRatio).toBe('9:21');
-    expect(magicDefaults.imageSize).toBe('1440x3360');
+    expect(magicDefaults.imageSize).toBe('960x2240');
   });
 
-  it('remaps removed MagicAPI gpt-image-2 sizes to the remaining size for the same aspect ratio', () => {
+  it('remaps removed MagicAPI GPT sizes to the remaining size for the same aspect ratio', () => {
     const normalized = normalizeWorkbenchSettings({
       imageProviderDefaults: {
         magicapi: {
           ...DEFAULT_WORKBENCH_SETTINGS.imageProviderDefaults.magicapi,
-          model: 'gpt-image-2',
+          model: 'gpt-image-2.5-flare',
+          aspectRatio: '9:21',
+          imageSize: '1440x3360',
+          quality: 'high',
+        },
+      },
+    });
+
+    const magicDefaults = getImageDefaultsForProvider(normalized, 'magicapi');
+    expect(magicDefaults.model).toBe('gpt-image-2.5-flare');
+    expect(magicDefaults.aspectRatio).toBe('9:21');
+    expect(magicDefaults.imageSize).toBe('960x2240');
+  });
+
+  it('remaps removed MagicAPI GPT 2.5 sizes to the remaining size for the same aspect ratio', () => {
+    const normalized = normalizeWorkbenchSettings({
+      imageProviderDefaults: {
+        magicapi: {
+          ...DEFAULT_WORKBENCH_SETTINGS.imageProviderDefaults.magicapi,
+          model: 'gpt-image-2.5-sunburst',
           aspectRatio: '21:9',
           imageSize: '1344x576',
           quality: 'high',
@@ -247,7 +249,7 @@ describe('workbench-settings', () => {
     });
 
     const magicDefaults = getImageDefaultsForProvider(normalized, 'magicapi');
-    expect(magicDefaults.model).toBe('gpt-image-2');
+    expect(magicDefaults.model).toBe('gpt-image-2.5-sunburst');
     expect(magicDefaults.aspectRatio).toBe('21:9');
     expect(magicDefaults.imageSize).toBe('2240x960');
   });

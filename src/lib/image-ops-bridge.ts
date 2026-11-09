@@ -9,6 +9,7 @@
 import { decodeDataUrlArrayBuffer } from './data-url';
 import { MAX_CROP_SOURCE_PIXELS } from './image-processing-constants';
 import { clamp } from './number-utils';
+import { chooseLodEncodeType, getLodDimensions } from './image-worker-lod-operation';
 import {
   _workerSupported,
   isWorkerForcedOff,
@@ -244,16 +245,10 @@ async function fallbackGenerateLOD(
   const results: LODResult['results'] = [];
 
   for (const maxPx of levels) {
-    if (natW <= maxPx && natH <= maxPx) continue;
-    let sw: number;
-    let sh: number;
-    if (natW >= natH) {
-      sw = maxPx;
-      sh = Math.round(natH * (maxPx / natW));
-    } else {
-      sh = maxPx;
-      sw = Math.round(natW * (maxPx / natH));
-    }
+    const size = getLodDimensions(natW, natH, maxPx, levels, mime);
+    if (!size) continue;
+    const sw = size.width;
+    const sh = size.height;
 
     const baseQuality = qualities?.[maxPx] ?? 0.7;
     const quality = isTextDenseSource
@@ -263,7 +258,8 @@ async function fallbackGenerateLOD(
           ? Math.max(baseQuality, 0.84)
           : baseQuality
       : baseQuality;
-    const preferredType = mime.startsWith('image/png') ? 'image/webp' : 'image/jpeg';
+    const preferredType = chooseLodEncodeType(mime);
+    const fallbackType = mime === 'image/gif' ? 'image/png' : 'image/jpeg';
     let thumbBlob: Blob;
     if (typeof OffscreenCanvas !== 'undefined') {
       const oc = new OffscreenCanvas(sw, sh);
@@ -272,10 +268,10 @@ async function fallbackGenerateLOD(
       try {
         thumbBlob = await oc.convertToBlob({ type: preferredType, quality });
         if (thumbBlob.size === 0) {
-          thumbBlob = await oc.convertToBlob({ type: 'image/jpeg', quality });
+          thumbBlob = await oc.convertToBlob({ type: fallbackType, quality });
         }
       } catch {
-        thumbBlob = await oc.convertToBlob({ type: 'image/jpeg', quality });
+        thumbBlob = await oc.convertToBlob({ type: fallbackType, quality });
       }
     } else {
       const canvas = document.createElement('canvas');
@@ -283,7 +279,7 @@ async function fallbackGenerateLOD(
       canvas.height = sh;
       const ctx = canvas.getContext('2d')!;
       ctx.drawImage(decoded.source, 0, 0, sw, sh);
-      thumbBlob = await canvasToBlobWithFallback(canvas, preferredType, quality);
+      thumbBlob = await canvasToBlobWithFallback(canvas, preferredType, quality, fallbackType);
     }
     results.push({
       level: maxPx,

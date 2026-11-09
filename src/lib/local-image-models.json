@@ -1,0 +1,14 @@
+[
+  {
+    "id": "qwen-image-2.1-q4",
+    "label": "Qwen-Image-2.1 Q4 (本机)",
+    "adapter": "sd-cpp",
+    "sizes": { "512": 512, "1K": 1024, "2K": 2048 },
+    "aspectRatios": ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"],
+    "dimensionMultiple": 32,
+    "maxReferenceImages": 1,
+    "maxGenerateCount": 1,
+    "defaultSize": "512",
+    "defaultAspectRatio": "1:1"
+  }
+]

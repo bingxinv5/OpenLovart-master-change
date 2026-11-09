@@ -37,6 +37,9 @@ describe('canvas-generator-settings', () => {
             selectedImageSize: '2K',
             selectedImageQuality: 'high',
             selectedGenerateCount: 2,
+            selectedOutputFormat: 'gif',
+            selectedFrameCount: 12,
+            selectedFrameDurationMs: 120,
             savedPrompt: 'do not copy prompt',
         })).toEqual({
             selectedModel: 'model-a',
@@ -44,6 +47,9 @@ describe('canvas-generator-settings', () => {
             selectedImageSize: '2K',
             selectedImageQuality: 'high',
             selectedGenerateCount: 2,
+            selectedOutputFormat: 'gif',
+            selectedFrameCount: 12,
+            selectedFrameDurationMs: 120,
         });
     });
 
