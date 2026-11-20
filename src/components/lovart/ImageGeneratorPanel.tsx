@@ -56,7 +56,7 @@ import { getApiSettings, saveApiSettings, subscribeApiSettingsChange } from '@/l
 import { isLocalImageProvider, type AiProviderId } from '@/lib/ai-providers';
 import { getLocalImageModel, LOCAL_IMAGE_PROVIDER_ID } from '@/lib/local-image-models';
 import { isDataUrl } from '@/lib/data-url';
-import { isImageRef, getImageDataUrl } from '@/lib/editor-kernel';
+import { isImageRef, getImageBlob, getImageDataUrl } from '@/lib/editor-kernel';
 import {
     isStandardImageSize,
     resolveOpenAiGptImageAspectRatio,
@@ -80,7 +80,7 @@ import {
     type ImageSize,
 } from './generator-model-options';
 import { buildImageReferencePreviewItems } from './generator-reference-view-model';
-import type { ImageResourceLibraryTab } from './ImageGeneratorResourceLibrary';
+import { ImageGeneratorResourceLibrary } from './ImageGeneratorResourceLibrary';
 import { ImageGeneratorPromptComposer } from './ImageGeneratorPromptComposer';
 import { ImageGeneratorFooterControls } from './ImageGeneratorFooterControls';
 import {
@@ -96,6 +96,13 @@ import type { PromptMentionEditorContext, PromptMentionEditorHandle } from './Ge
 
 const IMAGE_REFERENCE_TARGET_BYTES = 2 * 1024 * 1024;
 const PROMPT_REFERENCE_TOKEN_SCAN_REGEX = /@图\d+/g;
+const GENERATOR_LEFT_MARGIN = 80;
+const GENERATOR_VIEWPORT_MARGIN = 16;
+const GENERATOR_WIDE_BREAKPOINT = 768;
+
+function getGeneratorLeftMargin(viewportWidth: number) {
+    return viewportWidth >= GENERATOR_WIDE_BREAKPOINT ? GENERATOR_LEFT_MARGIN : GENERATOR_VIEWPORT_MARGIN;
+}
 
 function areMentionQueriesEqual(left: TextareaMentionQuery | null, right: TextareaMentionQuery | null) {
     return left === right || (!!left && !!right && left.start === right.start && left.end === right.end && left.query === right.query);
@@ -207,7 +214,6 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     const [showAddImageMenu, setShowAddImageMenu] = useState(false);
     const [showExpandedPromptEditor, setShowExpandedPromptEditor] = useState(false);
     const [confirmClear, setConfirmClear] = useState(false);
-    const [resourceLibraryTab, setResourceLibraryTab] = useState<ImageResourceLibraryTab>('history');
     const [mentionQuery, setMentionQuery] = useState<TextareaMentionQuery | null>(null);
     const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
     const [hasPromptContent, setHasPromptContent] = useState(() => prompt.trim().length > 0);
@@ -215,6 +221,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const promptInputRef = useRef<PromptMentionEditorHandle>(null);
     const panelRef = useRef<HTMLDivElement>(null);
+    const resourceLibraryRef = useRef<HTMLDivElement>(null);
     const promptSelectionRef = useRef<TextareaSelection>({
         start: prompt.length,
         end: prompt.length,
@@ -309,7 +316,8 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
 
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
-            if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
+            const target = e.target;
+            if (target instanceof Node && panelRef.current && !panelRef.current.contains(target) && !resourceLibraryRef.current?.contains(target)) {
                 closeAllMenus();
             }
         };
@@ -894,10 +902,15 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         });
     }, []);
 
-    const handleSaveReferenceFavorite = useCallback(async (value: File | string, seedLabel?: string) => {
-        const image = await resolveReferenceImageValue(value);
-        if (!image) return;
+    const handleSaveReferenceFavorite = useCallback(async (value: string, seedLabel?: string) => {
         try {
+            const stored = isImageRef(value);
+            // Keep the history and favorite entries linked to the same stored image.
+            const image = stored ? value : await resolveReferenceImageValue(value);
+            if (!image || (stored && !await getImageBlob(image))) {
+                setErrorMsg('参考图读取失败');
+                return;
+            }
             const nextFavorites = await saveFavoriteReferenceImage(image, buildFavoriteLabel(seedLabel || promptInputRef.current?.getValue() || promptDraftRef.current));
             setFavoriteReferences(nextFavorites);
         } catch {
@@ -1200,7 +1213,7 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         }
     };
 
-    const resourceLibraryCount = projectReferenceImages.length + favoriteReferences.length + recentHistory.length + referenceLibrary.length;
+    const hasResources = projectReferenceImages.length + favoriteReferences.length + recentHistory.length + referenceLibrary.length > 0;
     const canAddMoreImages = referenceImages.length < maxReferenceImages;
     const referencePreviewItems = useMemo(() => buildImageReferencePreviewItems(referenceImages), [referenceImages]);
     const panelScale = resolveFloatingPanelScale(style?.transform);
@@ -1212,7 +1225,8 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
         panelScale,
         fallbackPanelWidth: 620,
         aboveGap: 64,
-        marginLeft: 80,
+        margin: GENERATOR_VIEWPORT_MARGIN,
+        marginLeft: getGeneratorLeftMargin,
         marginTop: 64,
     });
     const panelPositionClassName = useMemo(() => buildFloatingPanelPositionClassName('image-generator-panel-position', elementId), [elementId]);
@@ -1225,10 +1239,19 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
     transform-origin: center center;
 }
 `
-        : buildFloatingPanelPositionCss(panelPositionClassName, style), [panelPositionClassName, showExpandedPromptEditor, style]);
+        : `${buildFloatingPanelPositionCss(panelPositionClassName, style)}
+.${panelPositionClassName} {
+    max-width: calc((100vw - ${GENERATOR_VIEWPORT_MARGIN * 2}px) / ${panelScale});
+}
+@media (min-width: ${GENERATOR_WIDE_BREAKPOINT}px) {
+    .${panelPositionClassName} {
+        max-width: calc((100vw - ${GENERATOR_LEFT_MARGIN + GENERATOR_VIEWPORT_MARGIN}px) / ${panelScale});
+    }
+}
+`, [panelPositionClassName, panelScale, showExpandedPromptEditor, style]);
 
     // Transforms isolate child menus, so raise the whole panel while an overlay is open.
-    const hasOpenOverlay = showModelMenu || showAspectRatioMenu || showResourceLibrary
+    const hasOpenOverlay = showModelMenu || showAspectRatioMenu || (showResourceLibrary && hasResources)
         || showSettingsPanel || showRecoveryPanel || showAddImageMenu || !!mentionQuery;
     const panelLayerClassName = showExpandedPromptEditor ? 'z-[220]' : hasOpenOverlay ? 'z-[210]' : 'z-[130]';
     useCanvasPopoverBounds(panelRef, hasOpenOverlay && !showExpandedPromptEditor);
@@ -1336,7 +1359,47 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 providerId={apiProviderId}
                 showModelMenu={showModelMenu}
                 showSettingsPanel={showSettingsPanel}
-                showResourceLibrary={showResourceLibrary}
+                resourceLibrary={hasResources && (
+                    <ImageGeneratorResourceLibrary
+                        isOpen={showResourceLibrary}
+                        generatorRef={panelRef}
+                        panelRef={resourceLibraryRef}
+                        projectReferenceImages={projectReferenceImages}
+                        favoriteReferences={favoriteReferences}
+                        recentHistory={recentHistory}
+                        referenceLibrary={referenceLibrary}
+                        referenceImages={referenceImages}
+                        maxReferenceImages={maxReferenceImages}
+                        editingFavoriteId={editingFavoriteId}
+                        favoriteLabelDraft={favoriteLabelDraft}
+                        isGenerating={isGenerating}
+                        onToggle={() => {
+                            const next = !showResourceLibrary;
+                            closeAllMenus();
+                            setShowResourceLibrary(next);
+                        }}
+                        onFavoriteLabelDraftChange={setFavoriteLabelDraft}
+                        onApplyProjectReference={handleApplyProjectReference}
+                        onApplyFavoriteReference={handleApplyFavoriteReference}
+                        onStartRenameFavorite={handleStartRenameFavorite}
+                        onCommitFavoriteRename={handleCommitFavoriteRename}
+                        onDeleteFavorite={handleDeleteFavorite}
+                        onApplyHistoryItem={item => {
+                            applyHistoryItem(item);
+                            setShowResourceLibrary(false);
+                            promptInputRef.current?.focus();
+                        }}
+                        onClearHistory={() => {
+                            clearImageGenerationHistory();
+                            setRecentHistory([]);
+                            setReferenceLibrary([]);
+                            if (projectReferenceImages.length === 0 && favoriteReferences.length === 0) setShowResourceLibrary(false);
+                        }}
+                        onApplyReferenceLibraryImage={handleApplyReferenceLibraryImage}
+                        onSaveReferenceFavorite={(value, seedLabel) => void handleSaveReferenceFavorite(value, seedLabel)}
+                        formatHistoryTime={formatHistoryTime}
+                    />
+                )}
                 showRecoveryPanel={showRecoveryPanel}
                 canRecoverTask={!!onRecoverTask}
                 recoveryTaskId={recoveryTaskId}
@@ -1359,16 +1422,6 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 availableImageQualities={availableImageQualities}
                 availableAspectRatios={availableAspectRatios}
                 grokUsesReferenceAspectRatio={grokUsesReferenceAspectRatio}
-                resourceLibraryCount={resourceLibraryCount}
-                resourceLibraryTab={resourceLibraryTab}
-                projectReferenceImages={projectReferenceImages}
-                favoriteReferences={favoriteReferences}
-                recentHistory={recentHistory}
-                referenceLibrary={referenceLibrary}
-                referenceImages={referenceImages}
-                maxReferenceImages={maxReferenceImages}
-                editingFavoriteId={editingFavoriteId}
-                favoriteLabelDraft={favoriteLabelDraft}
                 onToggleModelMenu={() => { const next = !showModelMenu; closeAllMenus(); setShowModelMenu(next); }}
                 onModelChange={(nextModel) => selectModelAndProvider(getLocalImageModel(nextModel) ? LOCAL_IMAGE_PROVIDER_ID : apiProviderId, nextModel)}
                 onProviderChange={(nextProviderId) => {
@@ -1382,27 +1435,6 @@ export function ImageGeneratorPanel(props: ImageGeneratorPanelProps) {
                 onAspectRatioChange={setAspectRatio}
                 onQualityChange={setQuality}
                 onGenerateCountChange={setGenerateCount}
-                onToggleResourceLibrary={() => {
-                    const next = !showResourceLibrary;
-                    closeAllMenus();
-                    setShowResourceLibrary(next);
-                    if (next) {
-                        const firstTab = recentHistory.length > 0 ? 'history' : projectReferenceImages.length > 0 ? 'project' : favoriteReferences.length > 0 ? 'favorite' : referenceLibrary.length > 0 ? 'library' : 'history';
-                        setResourceLibraryTab(firstTab);
-                    }
-                }}
-                onResourceLibraryTabChange={setResourceLibraryTab}
-                onFavoriteLabelDraftChange={setFavoriteLabelDraft}
-                onApplyProjectReference={handleApplyProjectReference}
-                onApplyFavoriteReference={handleApplyFavoriteReference}
-                onStartRenameFavorite={handleStartRenameFavorite}
-                onCommitFavoriteRename={handleCommitFavoriteRename}
-                onDeleteFavorite={handleDeleteFavorite}
-                onApplyHistoryItem={(item) => { applyHistoryItem(item); setShowResourceLibrary(false); }}
-                onClearHistory={() => { clearImageGenerationHistory(); setRecentHistory([]); setReferenceLibrary([]); }}
-                onApplyReferenceLibraryImage={handleApplyReferenceLibraryImage}
-                onSaveReferenceFavorite={(value, seedLabel) => void handleSaveReferenceFavorite(value, seedLabel)}
-                formatHistoryTime={formatHistoryTime}
                 onToggleRecovery={() => { const next = !showRecoveryPanel; closeAllMenus(); setShowRecoveryPanel(next); }}
                 onTaskIdChange={setRecoveryTaskId}
                 onRecover={() => void handleRecoverTask()}

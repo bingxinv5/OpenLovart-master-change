@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CanvasImageLayerQueueContext } from './canvas-image-layer-queue';
 import { cachedDataUrlToBlobUrl } from '@/lib/blob-utils';
+import { DEBUG_LOGS_ENABLED } from '@/lib/debug-log';
 import { inspectImageStoredLodLevels, isImageRef, getImageBlobUrlWithLODResolution, reprioritizeImageLodCache } from '@/lib/editor-kernel';
 import {
     normalizeDisplayPixels,
@@ -29,6 +31,19 @@ const DEFAULT_FINAL_UPGRADE_DELAY_MS = 140;
 const PRIORITY_FINAL_UPGRADE_DELAY_MS = 40;
 const DEFAULT_LAYER_PROMOTION_DELAY_MS = 180;
 const PRIORITY_LAYER_PROMOTION_DELAY_MS = 90;
+const DIRECT_PREVIEW_WAIT_MS = 48;
+
+async function firstAvailablePreview(
+    detail: Promise<ImageLayer | null>, loadPreview: () => Promise<ImageLayer | null>, signal: AbortSignal,
+) {
+    let timer: number | undefined;
+    const deadline = new Promise<null>(resolve => { timer = window.setTimeout(resolve, DIRECT_PREVIEW_WAIT_MS, null); });
+    const first = await Promise.race([detail, deadline]);
+    window.clearTimeout(timer);
+    if (first || signal.aborted) return first;
+    const preview = loadPreview();
+    return Promise.race([detail.then(layer => layer ?? preview), preview.then(layer => layer ?? detail)]);
+}
 
 async function resolveImageLayerWithRetry(content: string, displayPixels: number, retries = 2, delayMs = 120): Promise<ImageLayer | null> {
     let result: { url: string; resolvedLevel: number | null } | null = null;
@@ -85,6 +100,7 @@ export interface WorkbenchImageProps extends Omit<React.ImgHTMLAttributes<HTMLIm
     displayPixels?: number;
     canvasScale?: number;
     prioritizeDetail?: boolean;
+    preferDirectPreview?: boolean;
     forceOriginal?: boolean;
     deferFinalUpgrade?: boolean;
     detailRequestKey?: string | number;
@@ -94,16 +110,17 @@ export interface WorkbenchImageProps extends Omit<React.ImgHTMLAttributes<HTMLIm
     showSurface?: boolean;
     surfaceMode?: 'checker' | 'light' | 'dark';
     onLoadStateChange?: (state: LoadState) => void;
+    onPrimaryImageLoad?: (image: HTMLImageElement, animated: boolean) => void;
     mimeType?: string;
     animationPlayback?: ImageAnimationPlayback;
     animationPriority?: number;
 }
 
-export function WorkbenchImage(props: WorkbenchImageProps) {
+export function WorkbenchImage({ preferDirectPreview, ...props }: WorkbenchImageProps) {
     const animation = useImageAnimationSource(props.content, props.mimeType);
     return animation.source
         ? <AnimatedWorkbenchImage {...props} source={animation.source} />
-        : <WorkbenchImageLayers {...props} sourcePending={!animation.ready} content={animation.ready ? props.content : undefined} />;
+        : <WorkbenchImageLayers {...props} preferDirectPreview={preferDirectPreview} sourcePending={!animation.ready} content={animation.ready ? props.content : undefined} />;
 }
 
 function WorkbenchImageLayers({
@@ -113,6 +130,7 @@ function WorkbenchImageLayers({
     displayPixels,
     canvasScale = 1,
     prioritizeDetail = false,
+    preferDirectPreview = false,
     forceOriginal = false,
     deferFinalUpgrade = false,
     detailRequestKey,
@@ -122,6 +140,7 @@ function WorkbenchImageLayers({
     showSurface = true,
     surfaceMode = 'checker',
     onLoadStateChange,
+    onPrimaryImageLoad,
     sourcePending,
     mimeType: _mimeType,
     animationPlayback: _animationPlayback,
@@ -135,6 +154,7 @@ function WorkbenchImageLayers({
     const containerRef = useRef<HTMLDivElement>(null);
     const primaryImageRef = useRef<HTMLImageElement>(null);
     const pendingImageRef = useRef<HTMLImageElement>(null);
+    const firstDetailRef = useRef<{ content: string; pixels: number; layer: Promise<ImageLayer | null> } | null>(null);
     const currentSrcRef = useRef<string | null>(null);
     const currentContentRef = useRef<string | null>(null);
     /** 当前使用的 LOD 请求像素，用于检测降级 */
@@ -142,14 +162,11 @@ function WorkbenchImageLayers({
     const lastDetailRequestKeyRef = useRef<string | number | undefined>(undefined);
     const detailRequestPendingRef = useRef(false);
     const promotionTimerRef = useRef<number | null>(null);
+    const enqueueLayerChange = useContext(CanvasImageLayerQueueContext);
+    const cancelRevealRef = useRef<(() => void) | undefined>(undefined);
     const [activeLayer, setActiveLayer] = useState<ImageLayer | null>(null);
     const [pendingLayer, setPendingLayer] = useState<(ImageLayer & { visible: boolean }) | null>(null);
     const [loadState, _setLoadState] = useState<LoadState>('loading');
-    const [storedLevelSummaryState, setStoredLevelSummaryState] = useState<{ content: string | null; summary: string | null }>({
-        content: null,
-        summary: null,
-    });
-    const [containerSizeSummary, setContainerSizeSummary] = useState<string | null>(null);
     const [activeNaturalSizeState, setActiveNaturalSizeState] = useState<{ src: string | null; summary: string | null }>({
         src: null,
         summary: null,
@@ -197,14 +214,13 @@ function WorkbenchImageLayers({
     const loadRequestPixels = usesImageStoreLod
         ? (forceOriginal || preferredResolvedSrc ? ORIGINAL_IMAGE_REQUEST_PIXELS : previewRequestPixels)
         : 0;
+    const tryDirectPreview = preferDirectPreview && !deferFinalUpgrade && loadRequestPixels === 64
+        && finalRequestPixels > 96 && finalRequestPixels <= 256;
     const activeNaturalSize = activeNaturalSizeState.src === (activeLayer?.src ?? null)
         ? activeNaturalSizeState.summary
         : null;
     const pendingNaturalSize = pendingNaturalSizeState.src === (pendingLayer?.src ?? null)
         ? pendingNaturalSizeState.summary
-        : null;
-    const storedLevelSummary = storedLevelSummaryState.content === content
-        ? storedLevelSummaryState.summary
         : null;
 
     const imageRenderStyle = useMemo<React.CSSProperties>(() => {
@@ -214,9 +230,7 @@ function WorkbenchImageLayers({
                 transform: 'translateZ(0)',
                 backfaceVisibility: 'hidden',
             }
-            : {
-                willChange: 'opacity',
-            };
+            : {};
 
         return {
             ...renderHints,
@@ -272,19 +286,20 @@ function WorkbenchImageLayers({
             return;
         }
 
-        const update = () => {
-            const nextSummary = formatImageSize(node.clientWidth, node.clientHeight);
-            setContainerSizeSummary((current) => current === nextSummary ? current : nextSummary);
+        const recordSize = (width: number, height: number) => {
+            const size = formatImageSize(width, height);
+            if (size) node.dataset.imageContainerSize = size;
+            else delete node.dataset.imageContainerSize;
         };
 
-        update();
-
         if (typeof ResizeObserver === 'undefined') {
+            const update = () => recordSize(node.clientWidth, node.clientHeight);
+            update();
             window.addEventListener('resize', update);
             return () => window.removeEventListener('resize', update);
         }
 
-        const observer = new ResizeObserver(() => update());
+        const observer = new ResizeObserver(([entry]) => recordSize(entry.contentRect.width, entry.contentRect.height));
         observer.observe(node);
         return () => observer.disconnect();
     }, []);
@@ -313,36 +328,27 @@ function WorkbenchImageLayers({
 
     useEffect(() => {
         let cancelled = false;
-
-        if (!content || !isImageRef(content)) {
-            return;
-        }
-
-        void inspectImageStoredLodLevels(content).then((summary) => {
-            if (cancelled) {
-                return;
-            }
-
-            if (!summary) {
-                setStoredLevelSummaryState((current) => current.content === content && current.summary === null
-                    ? current
-                    : { content, summary: null });
-                return;
-            }
-
-            const nextSummary = `${summary.hasBase ? 'base' : 'no-base'}${summary.levels.length > 0 ? `|${summary.levels.join(',')}` : ''}`;
-            setStoredLevelSummaryState((current) => current.content === content && current.summary === nextSummary
-                ? current
-                : { content, summary: nextSummary });
-        });
-
+        const node = containerRef.current;
+        if (!node) return;
+        delete node.dataset.imageStoreLevels;
+        if (!content || !isImageRef(content)) return;
+        const inspect = async () => {
+            const summary = await inspectImageStoredLodLevels(content);
+            if (cancelled || !summary) return;
+            node.dataset.imageStoreLevels = `${summary.hasBase ? 'base' : 'no-base'}${summary.levels.length ? '|' + summary.levels.join(',') : ''}`;
+        };
+        // Metadata is for inspection. Keep its IndexedDB reads and DOM updates out of the image paint path.
+        const idle = typeof window.requestIdleCallback === 'function';
+        const handle = idle ? window.requestIdleCallback(inspect, { timeout: 1000 }) : window.setTimeout(inspect, 100);
         return () => {
             cancelled = true;
+            if (idle) window.cancelIdleCallback(handle);
+            else window.clearTimeout(handle);
         };
     }, [activeLayer?.requestPixels, content, pendingLayer?.requestPixels]);
 
     useEffect(() => {
-        if (process.env.NODE_ENV !== 'development' || !debugId) {
+        if (!DEBUG_LOGS_ENABLED || process.env.NODE_ENV !== 'development' || !debugId) {
             return;
         }
 
@@ -364,11 +370,11 @@ function WorkbenchImageLayers({
             forceOriginal,
             deferFinalUpgrade,
             detailRequestKey,
-            containerSize: containerSizeSummary,
-            storedLevels: storedLevelSummary,
+            containerSize: containerRef.current?.dataset.imageContainerSize,
+            storedLevels: containerRef.current?.dataset.imageStoreLevels,
             loadState,
         });
-    }, [activeLayer, activeNaturalSize, classifyRawContent, containerSizeSummary, content, debugId, deferFinalUpgrade, describeLayerSource, detailRequestKey, finalRequestPixels, forceOriginal, formatLayerPixels, isNearViewport, loadState, pendingLayer, pendingNaturalSize, preferredResolvedSrc, previewRequestPixels, prioritizeDetail, shouldUpgradeToFinal, storedLevelSummary]);
+    }, [activeLayer, activeNaturalSize, classifyRawContent, content, debugId, deferFinalUpgrade, describeLayerSource, detailRequestKey, finalRequestPixels, forceOriginal, formatLayerPixels, isNearViewport, loadState, pendingLayer, pendingNaturalSize, preferredResolvedSrc, previewRequestPixels, prioritizeDetail, shouldUpgradeToFinal]);
 
     const commitResolvedLayer = useCallback((nextLayer: ImageLayer) => {
         const shouldKeepCurrentLayer = !!currentSrcRef.current
@@ -414,6 +420,7 @@ function WorkbenchImageLayers({
     useEffect(() => {
         let cancelled = false;
 
+        const controller = new AbortController();
         const load = async () => {
             clearTimer(promotionTimerRef);
 
@@ -455,7 +462,20 @@ function WorkbenchImageLayers({
                     setLoadState('loading');
                 }
 
-                const previewLayer = await resolveImageLayerWithRetry(content, loadRequestPixels);
+                const loadPreview = () => resolveImageLayerWithRetry(content, loadRequestPixels);
+                let previewLayer: ImageLayer | null;
+                if (tryDirectPreview) {
+                    const detail = getImageBlobUrlWithLODResolution(content, finalRequestPixels, { exactLevelOnly: true })
+                        .then(result => result && ({ src: result.url, content, requestPixels: result.resolvedLevel ?? ORIGINAL_IMAGE_REQUEST_PIXELS }))
+                        .catch(() => null);
+                    firstDetailRef.current = { content, pixels: finalRequestPixels, layer: detail };
+                    void detail.then(() => {
+                        if (firstDetailRef.current?.layer === detail) firstDetailRef.current = null;
+                    });
+                    previewLayer = await firstAvailablePreview(detail, loadPreview, controller.signal);
+                } else {
+                    previewLayer = await loadPreview();
+                }
                 if (cancelled) return;
 
                 if (!previewLayer) {
@@ -492,9 +512,11 @@ function WorkbenchImageLayers({
 
         return () => {
             cancelled = true;
+            controller.abort();
+            firstDetailRef.current = null;
             clearTimer(promotionTimerRef);
         };
-    }, [commitResolvedLayer, content, finalRequestPixels, forceOriginal, loadRequestPixels, preferredResolvedSrc, setLoadState, sourcePending]);
+    }, [commitResolvedLayer, content, finalRequestPixels, forceOriginal, loadRequestPixels, preferredResolvedSrc, setLoadState, sourcePending, tryDirectPreview]);
 
     useEffect(() => {
         if (detailRequestKey === undefined) {
@@ -530,6 +552,7 @@ function WorkbenchImageLayers({
 
         const upgrade = async () => {
             let bestResolvedPixels = currentLodRef.current;
+            if (currentContentRef.current === content && bestResolvedPixels >= finalRequestPixels) return;
 
             for (let attempt = 0; attempt < FINAL_LAYER_RETRY_DELAYS_MS.length; attempt += 1) {
                 if (attempt > 0) {
@@ -540,7 +563,10 @@ function WorkbenchImageLayers({
                 }
 
                 try {
-                    const resolvedLayer = await resolveImageLayerWithRetry(content, finalRequestPixels, 1, 80);
+                    const first = firstDetailRef.current;
+                    const reused = first?.content === content && first.pixels === finalRequestPixels ? await first.layer : null;
+                    if (cancelled) return;
+                    const resolvedLayer = reused ?? await resolveImageLayerWithRetry(content, finalRequestPixels, 1, 80);
                     if (cancelled || !resolvedLayer) {
                         return;
                     }
@@ -583,14 +609,18 @@ function WorkbenchImageLayers({
         };
     }, [content, detailRequestKey, finalRequestPixels, forceOriginal, loadRequestPixels, prioritizeDetail, setLoadState, shouldUpgradeToFinal]);
 
-    useEffect(() => {
-        if (!pendingLayer?.visible) {
+    useLayoutEffect(() => () => {
+        cancelRevealRef.current?.();
+    }, [enqueueLayerChange, content, pendingLayer?.src]);
+
+    useLayoutEffect(() => {
+        if (!pendingLayer?.visible || pendingLayer.content !== content) {
             return;
         }
 
         clearTimer(promotionTimerRef);
         const promotionDelayMs = prioritizeDetail ? PRIORITY_LAYER_PROMOTION_DELAY_MS : DEFAULT_LAYER_PROMOTION_DELAY_MS;
-        promotionTimerRef.current = window.setTimeout(() => {
+        const promote = () => {
             if (
                 currentContentRef.current === pendingLayer.content
                 && currentLodRef.current > 0
@@ -604,10 +634,15 @@ function WorkbenchImageLayers({
             }
             setActiveLayer({ src: pendingLayer.src, content: pendingLayer.content, requestPixels: pendingLayer.requestPixels });
             setPendingLayer(null);
+        };
+        let cancelPromotion: (() => void) | undefined;
+        promotionTimerRef.current = window.setTimeout(() => {
+            if (enqueueLayerChange) cancelPromotion = enqueueLayerChange(promote, prioritizeDetail);
+            else promote();
         }, promotionDelayMs);
 
-        return () => clearTimer(promotionTimerRef);
-    }, [pendingLayer, prioritizeDetail]);
+        return () => { clearTimer(promotionTimerRef); cancelPromotion?.(); };
+    }, [content, enqueueLayerChange, pendingLayer, prioritizeDetail]);
 
     const surfaceClassName = !showSurface
         ? undefined
@@ -641,9 +676,7 @@ function WorkbenchImageLayers({
             data-image-force-original={forceOriginal ? '1' : '0'}
             data-image-defer-final-upgrade={deferFinalUpgrade ? '1' : '0'}
             data-image-detail-request-key={detailRequestKey === undefined ? undefined : String(detailRequestKey)}
-            data-image-store-levels={storedLevelSummary ?? undefined}
             data-image-load-state={loadState}
-            data-image-container-size={containerSizeSummary ?? undefined}
             data-image-active-natural-size={activeNaturalSize ?? undefined}
             data-image-pending-natural-size={pendingNaturalSize ?? undefined}
         >
@@ -668,6 +701,7 @@ function WorkbenchImageLayers({
                             ? current
                             : { src: visiblePrimarySrc, summary: nextNaturalSize });
                         setLoadState('ready');
+                        onPrimaryImageLoad?.(e.currentTarget, false);
                         externalOnLoad?.(e);
                     }}
                     onError={(e) => {
@@ -679,6 +713,7 @@ function WorkbenchImageLayers({
                         imgProps.onDragStart?.(e);
                     }}
                     {...imgProps}
+                    loading={onPrimaryImageLoad && isNearViewport ? 'eager' : imgProps.loading}
                 />
             )}
 
@@ -703,7 +738,11 @@ function WorkbenchImageLayers({
                         setPendingNaturalSizeState((current) => current.src === visiblePendingSrc && current.summary === nextNaturalSize
                             ? current
                             : { src: visiblePendingSrc, summary: nextNaturalSize });
-                        setPendingLayer((current) => current ? { ...current, visible: true } : current);
+                        const reveal = () => setPendingLayer(current =>
+                            current?.src === visiblePendingSrc && !current.visible ? { ...current, visible: true } : current);
+                        cancelRevealRef.current?.();
+                        if (enqueueLayerChange && visiblePrimarySrc) cancelRevealRef.current = enqueueLayerChange(reveal, prioritizeDetail);
+                        else reveal();
                         setLoadState('ready');
                         externalOnLoad?.(e);
                     }}

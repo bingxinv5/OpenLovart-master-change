@@ -1,12 +1,12 @@
 'use client';
 
 import { isGeekNowImage26Model, resolveGeekNowImageQuality } from '@/lib/geeknow-image';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Settings, Eye, EyeOff, Check, X, Trash2, HardDrive, SlidersHorizontal, Sparkles, User as UserIcon, MessageSquareText, ImageIcon, Film } from 'lucide-react';
+import Link from 'next/link';
+import { Check, Command, Eye, EyeOff, Film, HardDrive, ImageIcon, Keyboard, LayoutGrid, MessageSquareText, Server, Sparkles, User as UserIcon, X, type LucideIcon } from 'lucide-react';
 import { useUser } from '@/lib/mock-clerk';
 import {
-    DEFAULT_AI_FEATURE_PROVIDERS,
     clearApiSettings,
     getApiSettings,
     saveApiSettings,
@@ -58,11 +58,36 @@ import {
     resolveImageGeneratorModelOptions,
     type ImageModel,
 } from './generator-model-options';
+import { CanvasCommandContent, type CanvasCommandAction } from './CanvasCommandPalette';
+import { CanvasShortcutList } from './CanvasShortcutHelp';
 
-type SettingsTab = 'workspace' | 'defaults' | 'chatApi' | 'imageApi' | 'videoApi' | 'api' | 'account';
+type SettingsTab = 'workspace' | 'defaults' | 'commands' | 'shortcuts' | 'chatApi' | 'imageApi' | 'videoApi' | 'storage' | 'api' | 'account';
+
+const settingsGroups: { label: string; tabs: { key: SettingsTab; label: string; icon: LucideIcon }[] }[] = [
+    { label: '创作', tabs: [
+        { key: 'workspace', label: '工作台', icon: LayoutGrid },
+        { key: 'defaults', label: '生成默认值', icon: Sparkles },
+    ] },
+    { label: '画布工具', tabs: [
+        { key: 'commands', label: '命令面板', icon: Command },
+        { key: 'shortcuts', label: '快捷键总览', icon: Keyboard },
+    ] },
+    { label: '模型接入', tabs: [
+        { key: 'chatApi', label: '聊天模型', icon: MessageSquareText },
+        { key: 'imageApi', label: '图像模型', icon: ImageIcon },
+        { key: 'videoApi', label: '视频模型', icon: Film },
+    ] },
+    { label: '管理', tabs: [
+        { key: 'storage', label: '存储与缓存', icon: HardDrive },
+        { key: 'api', label: '本机服务', icon: Server },
+    ] },
+];
+const accountTab = { key: 'account', label: '账户' } as const;
+const settingsTabs = [...settingsGroups.flatMap(({ tabs }) => tabs), accountTab];
 
 type SettingsCenterContentProps = {
     mode?: 'dialog' | 'page';
+    commandActions: CanvasCommandAction[];
     onClose?: () => void;
 };
 
@@ -78,18 +103,11 @@ function formatBytes(bytes: number) {
     return `${value >= 100 || index === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`;
 }
 
-function hasCustomWorkbenchSettings(settings: WorkbenchSettings) {
-    return JSON.stringify(settings) !== JSON.stringify(DEFAULT_WORKBENCH_SETTINGS);
-}
-
-function SettingsSection({ title, description, children }: { title: string; description: string; children: React.ReactNode }) {
+function SettingsSection({ title, children }: { title: string; children: React.ReactNode }) {
     return (
-        <section className="canvas-settings-section rounded-xl p-5">
-            <div className="mb-4">
-                <h3 className="text-[13px] font-semibold text-gray-900">{title}</h3>
-                <p className="mt-0.5 text-[11px] leading-4 text-gray-400">{description}</p>
-            </div>
-            <div className="space-y-3">{children}</div>
+        <section className="canvas-settings-section">
+            <h3 className="text-sm font-semibold">{title}</h3>
+            <div className="space-y-2.5">{children}</div>
         </section>
     );
 }
@@ -97,36 +115,22 @@ function SettingsSection({ title, description, children }: { title: string; desc
 function LabeledField({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
     return (
         <label className="block">
-            <div className="mb-1 flex items-center justify-between gap-3">
-                <span className="text-[12px] font-medium text-gray-600">{label}</span>
-                {hint && <span className="text-[11px] text-gray-400">{hint}</span>}
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                <span className="text-xs font-medium">{label}</span>
+                {hint && <span className="canvas-settings-note">{hint}</span>}
             </div>
             {children}
         </label>
     );
 }
 
-function selectClassName() {
-    return 'canvas-settings-input w-full rounded-lg px-3 py-2 text-[13px] outline-none transition';
-}
-
-function inputClassName() {
-    return 'canvas-settings-input w-full rounded-lg px-3 py-2 text-[13px] outline-none transition';
-}
+const settingsFieldClassName = 'canvas-settings-input canvas-settings-field w-full rounded-lg px-2.5 py-1.5 text-[13px] outline-none transition-colors';
 
 function getErrorMessage(error: unknown) {
     return error instanceof Error ? error.message : '操作失败，请稍后重试';
 }
 
-function hasCustomFeatureApiSettings(featureSettings: Record<AiFeatureId, ApiFeatureSettings>) {
-    return Object.entries(featureSettings).some(([featureId, settings]) => (
-        settings.providerId !== DEFAULT_AI_FEATURE_PROVIDERS[featureId as AiFeatureId]
-        || !!settings.baseUrl
-        || !!settings.apiKey
-    ));
-}
-
-export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCenterContentProps) {
+export function SettingsCenterContent({ mode = 'dialog', commandActions, onClose }: SettingsCenterContentProps) {
     const { user } = useUser();
     const [activeTab, setActiveTab] = useState<SettingsTab>('workspace');
     const [featureApiSettings, setFeatureApiSettings] = useState<Record<AiFeatureId, ApiFeatureSettings>>(() => getApiSettings().featureSettings);
@@ -217,20 +221,8 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
         };
     }, []);
 
-    const tabs = useMemo(() => ([
-        { key: 'workspace' as const, label: '工作台', icon: HardDrive },
-        { key: 'defaults' as const, label: '生成默认值', icon: Sparkles },
-        { key: 'chatApi' as const, label: 'AI聊天模型API', icon: MessageSquareText },
-        { key: 'imageApi' as const, label: 'AI生图模型API', icon: ImageIcon },
-        { key: 'videoApi' as const, label: 'AI视频模型API', icon: Film },
-        { key: 'api' as const, label: 'API', icon: SlidersHorizontal },
-        { key: 'account' as const, label: '账户', icon: UserIcon },
-    ]), []);
-
     const imageProviderId = featureApiSettings.image.providerId;
     const videoProviderId = featureApiSettings.video.providerId;
-    const imageProvider = AI_PROVIDER_OPTIONS.find((provider) => provider.id === imageProviderId) || AI_PROVIDER_OPTIONS[0];
-    const videoProvider = AI_PROVIDER_OPTIONS.find((provider) => provider.id === videoProviderId) || AI_PROVIDER_OPTIONS[0];
     const activeFeatureId: AiFeatureId | null = activeTab === 'chatApi'
         ? 'chat'
         : activeTab === 'imageApi'
@@ -238,20 +230,6 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
             : activeTab === 'videoApi'
                 ? 'video'
                 : null;
-    const activeFeatureTitle = activeFeatureId === 'chat'
-        ? 'AI 聊天模型 API'
-        : activeFeatureId === 'image'
-            ? 'AI 生图模型 API'
-            : activeFeatureId === 'video'
-                ? 'AI 视频模型 API'
-                : '';
-    const activeFeatureDescription = activeFeatureId === 'chat'
-        ? '为 AI 聊天单独配置平台路由与 API Key。'
-        : activeFeatureId === 'image'
-            ? '为 AI 生图单独配置平台路由与 API Key。'
-            : activeFeatureId === 'video'
-                ? '为 AI 视频单独配置平台路由与 API Key。'
-                : '';
     const activeFeatureSettings = activeFeatureId ? featureApiSettings[activeFeatureId] : null;
     const activeFeatureProvider = activeFeatureSettings
         ? AI_PROVIDER_OPTIONS.find((provider) => provider.id === activeFeatureSettings.providerId) || AI_PROVIDER_OPTIONS[0]
@@ -276,11 +254,6 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
     const imageDefaultSizeOptions = imageDefaultOptionState.availableImageSizes;
     const imageDefaultQualityOptions = imageDefaultOptionState.availableImageQualities;
     const derivedOpenAiGptImageDefaultAspectRatio = imageDefaultOptionState.displayedAspectRatio;
-
-    const hasCustomSettings = hasCustomFeatureApiSettings(featureApiSettings)
-        || hasCustomWorkbenchSettings(settings)
-        || !!cdnCacheSettings?.isCustomDirectory
-        || !!upscaleServiceSettings?.isCustomBaseUrl;
 
     const updateFeatureApiSettings = (featureId: AiFeatureId, updater: (current: ApiFeatureSettings) => ApiFeatureSettings) => {
         setFeatureApiSettings((prev) => ({
@@ -453,7 +426,7 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
         if (!cdnCacheSettings) return;
 
         const confirmed = window.confirm(
-            `确认清空当前缓存目录？\n\n${cdnCacheSettings.effectiveDirectory}\n\n只会删除当前生效缓存目录中的文件，目录本身会保留。`,
+            `确认清除以下目录中的 OpenLovart 缓存文件？\n\n${cdnCacheSettings.effectiveDirectory}`,
         );
 
         if (!confirmed) {
@@ -530,378 +503,410 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
         }
     };
 
-    const shellClassName = mode === 'page'
-        ? 'canvas-settings-shell mx-auto w-full max-w-6xl px-6 py-8'
-        : 'canvas-settings-shell w-[880px] max-w-[94vw] rounded-2xl border border-gray-200 shadow-2xl';
+    const activeTabLabel = settingsTabs.find(({ key }) => key === activeTab)?.label ?? '设置中心';
+    const accountName = user ? user.firstName || user.username || '当前用户' : '未登录';
     const storageUsagePercent = storageEstimate
         ? Math.min(Math.max(storageEstimate.usageRatio * 100, 0), 100)
         : 0;
 
     return (
-        <div data-testid={`settings-center-${mode}`} className={shellClassName}>
+        <div data-testid={`settings-center-${mode}`} data-mode={mode} className="canvas-settings-shell">
             <style>{`.api-settings-storage-usage { width: ${storageUsagePercent}%; }`}</style>
-            <div className={mode === 'page' ? 'grid gap-6 lg:grid-cols-[200px_minmax(0,1fr)]' : 'grid min-h-[580px] gap-0 lg:grid-cols-[200px_minmax(0,1fr)]'}>
-                <aside className={mode === 'page' ? 'rounded-2xl border border-gray-200 bg-white p-4 shadow-sm' : 'rounded-l-2xl border-r border-gray-100 bg-white p-4'}>
-                    <div className="mb-4 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-900 text-white">
-                                <Settings size={15} />
-                            </div>
-                            <div>
-                                <h2 className="text-[13px] font-semibold text-gray-900">设置中心</h2>
-                                <p className="text-[10px] text-gray-400">接口 · 工作台 · 默认值</p>
-                            </div>
+            <div className="canvas-settings-layout">
+                <nav className="canvas-settings-nav" aria-label="设置分类">
+                    {settingsGroups.map(({ label, tabs }) => (
+                        <div key={label} className="canvas-settings-nav-group" role="group" aria-label={label}>
+                            {tabs.map(({ key, label: tabLabel, icon: Icon }) => (
+                                <button
+                                    key={key}
+                                    type="button"
+                                    data-testid={'settings-tab-' + key}
+                                    aria-current={activeTab === key ? 'page' : undefined}
+                                    onClick={() => setActiveTab(key)}
+                                    className="canvas-settings-nav-button"
+                                >
+                                    <Icon size={15} aria-hidden="true" />
+                                    <span>{tabLabel}</span>
+                                </button>
+                            ))}
                         </div>
+                    ))}
+                </nav>
+                <div className="canvas-settings-main">
+                    <header className="canvas-settings-header">
+                        <h2 className="min-w-0 text-lg font-semibold">{activeTabLabel}</h2>
                         {mode === 'dialog' && onClose && (
-                            <button title="关闭设置中心" onClick={onClose} className="rounded-lg p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-700">
-                                <X size={14} />
+                            <button type="button" title="关闭设置中心" aria-label="关闭设置中心" onClick={onClose} className="canvas-settings-action canvas-settings-icon shrink-0">
+                                <X size={17} aria-hidden="true" />
                             </button>
                         )}
-                    </div>
+                    </header>
+                    <label className="canvas-settings-category">
+                        <span className="sr-only">设置分类</span>
+                        <select className={settingsFieldClassName} value={activeTab} onChange={(event) => setActiveTab(event.target.value as SettingsTab)}>
+                            {settingsGroups.map(({ label, tabs }) => (
+                                <optgroup key={label} label={label}>
+                                    {tabs.map(({ key, label: tabLabel }) => <option key={key} value={key}>{tabLabel}</option>)}
+                                </optgroup>
+                            ))}
+                            <option value={accountTab.key}>{accountTab.label}</option>
+                        </select>
+                    </label>
+                    <div
+                        key={activeTab}
+                        data-tab={activeTab}
+                        className="canvas-settings-content"
+                        role="region"
+                        aria-label={activeTabLabel}
+                        tabIndex={activeTab === 'shortcuts' ? 0 : undefined}
+                    >
+                        {activeTab === 'commands' && (
+                            <>
+                                {mode === 'page' && (
+                                    <div className="canvas-settings-row mb-3">
+                                        <p className="canvas-settings-note">打开画布项目后可执行命令。</p>
+                                        <Link href="/projects" className="canvas-settings-action">打开项目</Link>
+                                    </div>
+                                )}
+                                <CanvasCommandContent actions={commandActions} />
+                            </>
+                        )}
 
-                    <div className="space-y-0.5">
-                        {tabs.map(({ key, label, icon: Icon }) => (
-                            <button
-                                key={key}
-                                type="button"
-                                data-testid={`settings-tab-${key}`}
-                                onClick={() => setActiveTab(key)}
-                                className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] transition ${activeTab === key ? 'bg-gray-900 text-white font-medium' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
-                            >
-                                <Icon size={15} />
-                                <span>{label}</span>
-                            </button>
-                        ))}
-                    </div>
+                        {activeTab === 'shortcuts' && <CanvasShortcutList />}
 
-                    <div className="mt-4 rounded-lg bg-gray-50 px-3 py-2.5 text-[10px] leading-4 text-gray-400">
-                        {hasCustomSettings ? '检测到自定义设置，优先使用本地偏好。' : '当前使用默认设置。'}
-                    </div>
-                </aside>
+                        {activeTab === 'workspace' && (
+                            <>
+                                <SettingsSection title="显示偏好">
+                                    <div className="canvas-settings-field-grid">
+                                        <LabeledField label="界面主题">
+                                            <select title="画布界面主题" data-testid="settings-canvas-theme" className={settingsFieldClassName} value={settings.canvasTheme} onChange={(event) => setSettings((prev) => ({ ...prev, canvasTheme: event.target.value as WorkbenchSettings['canvasTheme'] }))}>
+                                                <option value="light">浅色</option>
+                                                <option value="dark">深色</option>
+                                            </select>
+                                        </LabeledField>
 
-                <div className={mode === 'page' ? 'space-y-5' : 'overflow-y-auto rounded-r-2xl p-5 lg:p-6'}>
-                    {activeTab === 'workspace' && (
-                        <div className="space-y-5">
-                            <SettingsSection title="工作台行为" description="控制自动落盘与本地存储提醒。">
-                                <div className="divide-y divide-gray-100">
-                                    <div className="flex items-center justify-between gap-4 pb-3">
-                                        <div className="min-w-0">
-                                            <div className="text-[13px] font-medium text-gray-800">生成结果自动落盘</div>
-                                            <div className="mt-0.5 text-[11px] leading-4 text-gray-400">开启后优先写入已授权目录；未授权时回退为普通下载。</div>
-                                            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-gray-400">
-                                                <span>{hasAutoSaveDirectory ? '已授权自动保存目录' : '尚未选择自动保存目录'}</span>
-                                                <button type="button" onClick={() => void handleChooseDirectory()} className="rounded px-1.5 py-0.5 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700">
-                                                    {hasAutoSaveDirectory ? '更换目录' : '选择目录'}
-                                                </button>
-                                            </div>
+                                        <LabeledField label="默认图片适配方式">
+                                            <select title="默认图片适配方式" data-testid="settings-default-image-fit" className={settingsFieldClassName} value={settings.defaultImageFit} onChange={(event) => setSettings((prev) => ({ ...prev, defaultImageFit: event.target.value as WorkbenchSettings['defaultImageFit'] }))}>
+                                                <option value="contain">完整显示</option>
+                                                <option value="cover">铺满裁切</option>
+                                            </select>
+                                        </LabeledField>
+
+                                        <LabeledField label="默认图片背景">
+                                            <select title="默认图片背景" data-testid="settings-default-image-surface" className={settingsFieldClassName} value={settings.defaultImageSurface} onChange={(event) => setSettings((prev) => ({ ...prev, defaultImageSurface: event.target.value as WorkbenchSettings['defaultImageSurface'] }))}>
+                                                <option value="checker">棋盘底</option>
+                                                <option value="light">浅色底</option>
+                                                <option value="dark">深色底</option>
+                                            </select>
+                                        </LabeledField>
+                                    </div>
+                                </SettingsSection>
+
+                                <SettingsSection title="自动保存">
+                                    <div className="canvas-settings-row">
+                                        <div>
+                                            <div className="text-[13px] font-medium">生成结果自动落盘</div>
+                                            <p className="canvas-settings-note mt-0.5">未授权目录时改用浏览器下载。</p>
                                         </div>
-                                        <button title="切换自动落盘" data-testid="settings-toggle-auto-save" type="button" onClick={() => void handleToggleAutoSave()} className={`flex-none inline-flex h-6 w-10 items-center rounded-full p-0.5 transition ${settings.autoSaveGenerated ? 'bg-gray-900' : 'bg-gray-200'}`}>
-                                            <span className={`h-5 w-5 rounded-full bg-white shadow-sm transition ${settings.autoSaveGenerated ? 'translate-x-4' : 'translate-x-0'}`} />
+                                        <button
+                                            data-testid="settings-toggle-auto-save"
+                                            type="button"
+                                            role="switch"
+                                            aria-label="生成结果自动落盘"
+                                            aria-checked={settings.autoSaveGenerated}
+                                            onClick={() => void handleToggleAutoSave()}
+                                            className="canvas-settings-switch"
+                                        />
+                                    </div>
+                                    <div className="canvas-settings-row border-t border-[var(--divider)] pt-2.5">
+                                        <div>
+                                            <div className="text-[13px]">自动保存目录</div>
+                                            <p className="canvas-settings-note mt-0.5">{hasAutoSaveDirectory ? '已授权' : '尚未选择'}</p>
+                                        </div>
+                                        <button type="button" onClick={() => void handleChooseDirectory()} className="canvas-settings-action">
+                                            {hasAutoSaveDirectory ? '更换目录' : '选择目录'}
                                         </button>
                                     </div>
+                                </SettingsSection>
+                            </>
+                        )}
 
-                                    <div className="flex items-center justify-between gap-4 py-3">
-                                        <div className="min-w-0">
-                                            <div className="text-[13px] font-medium text-gray-800">本地存储预警</div>
-                                            <div className="mt-0.5 text-[11px] leading-4 text-gray-400">缓存使用率偏高时给出提醒，减少浏览器存储耗尽风险。</div>
+                        {activeTab === 'storage' && (
+                            <>
+                                <SettingsSection title="浏览器本地存储">
+                                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                                        <span className="text-[13px] font-medium">当前占用</span>
+                                        <span className="canvas-settings-note tabular-nums">
+                                            {storageEstimate
+                                                ? `${formatBytes(storageEstimate.usageBytes)} / ${formatBytes(storageEstimate.quotaBytes)} · ${Math.round(storageEstimate.usageRatio * 100)}%`
+                                                : '暂无法获取'}
+                                        </span>
+                                    </div>
+                                    {storageEstimate && (
+                                        <div role="progressbar" aria-label="浏览器存储使用率" aria-valuenow={Math.round(storageUsagePercent)} className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--canvas-hover)]">
+                                            <div
+                                                className={`api-settings-storage-usage h-full rounded-full ${storageEstimate.usageRatio > 0.8 ? 'bg-amber-500' : storageEstimate.usageRatio > 0.6 ? 'bg-yellow-400' : 'bg-[var(--canvas-text-primary)]'}`}
+                                            />
                                         </div>
-                                        <button title="切换本地存储预警" data-testid="settings-toggle-storage-warning" type="button" onClick={() => setSettings((prev) => ({ ...prev, warnOnHighStorage: !prev.warnOnHighStorage }))} className={`flex-none inline-flex h-6 w-10 items-center rounded-full p-0.5 transition ${settings.warnOnHighStorage ? 'bg-gray-900' : 'bg-gray-200'}`}>
-                                            <span className={`h-5 w-5 rounded-full bg-white shadow-sm transition ${settings.warnOnHighStorage ? 'translate-x-4' : 'translate-x-0'}`} />
+                                    )}
+                                    <div className="canvas-settings-row">
+                                        <span className="text-[13px]">持久化{storageEstimate?.persisted ? '已开启' : '未开启'}</span>
+                                        <button data-testid="settings-request-persistent-storage" type="button" onClick={() => void handleRequestPersistentStorage()} disabled={storageEstimate?.persisted} className="canvas-settings-action">
+                                            {storageEstimate?.persisted ? '✓ 已开启' : '请求持久化'}
                                         </button>
                                     </div>
-                                </div>
-                            </SettingsSection>
+                                    <div className="canvas-settings-row">
+                                        <span className="text-[13px]">本地存储预警</span>
+                                        <button
+                                            data-testid="settings-toggle-storage-warning"
+                                            type="button"
+                                            role="switch"
+                                            aria-label="本地存储预警"
+                                            aria-checked={settings.warnOnHighStorage}
+                                            onClick={() => setSettings((prev) => ({ ...prev, warnOnHighStorage: !prev.warnOnHighStorage }))}
+                                            className="canvas-settings-switch"
+                                        />
+                                    </div>
+                                </SettingsSection>
 
-                            <SettingsSection title="显示偏好" description="图片展示方式与背景设置。">
-                                <div className="grid gap-3 md:grid-cols-2">
-                                    <LabeledField label="界面主题">
-                                        <select title="画布界面主题" data-testid="settings-canvas-theme" className={selectClassName()} value={settings.canvasTheme} onChange={(event) => setSettings((prev) => ({ ...prev, canvasTheme: event.target.value as WorkbenchSettings['canvasTheme'] }))}>
-                                            <option value="light">浅色</option>
-                                            <option value="dark">深色</option>
-                                        </select>
-                                    </LabeledField>
-
-                                    <LabeledField label="默认图片适配方式">
-                                        <select title="默认图片适配方式" data-testid="settings-default-image-fit" className={selectClassName()} value={settings.defaultImageFit} onChange={(event) => setSettings((prev) => ({ ...prev, defaultImageFit: event.target.value as WorkbenchSettings['defaultImageFit'] }))}>
-                                            <option value="contain">完整显示</option>
-                                            <option value="cover">铺满裁切</option>
-                                        </select>
-                                    </LabeledField>
-
-                                    <LabeledField label="默认图片背景">
-                                        <select title="默认图片背景" data-testid="settings-default-image-surface" className={selectClassName()} value={settings.defaultImageSurface} onChange={(event) => setSettings((prev) => ({ ...prev, defaultImageSurface: event.target.value as WorkbenchSettings['defaultImageSurface'] }))}>
-                                            <option value="checker">棋盘底</option>
-                                            <option value="light">浅色底</option>
-                                            <option value="dark">深色底</option>
-                                        </select>
-                                    </LabeledField>
-                                </div>
-                            </SettingsSection>
-
-                            <SettingsSection title="本地存储" description="查看当前缓存占用，并请求浏览器持久化存储权限。">
-                                <div className="flex items-center gap-4">
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex items-baseline justify-between">
-                                            <span className="text-[13px] font-medium text-gray-800">当前缓存</span>
-                                            <span className="text-[11px] text-gray-400">
-                                                {storageEstimate
-                                                    ? `${formatBytes(storageEstimate.usageBytes)} / ${formatBytes(storageEstimate.quotaBytes)} · ${Math.round(storageEstimate.usageRatio * 100)}%`
-                                                    : '暂无法获取'}
-                                            </span>
+                                <SettingsSection title="CDN 缓存">
+                                    {cdnCacheLoading ? (
+                                        <div data-testid="settings-cache-loading" role="status" className="canvas-settings-note">
+                                            正在读取缓存状态…
                                         </div>
-                                        {storageEstimate && (
-                                            <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-gray-100">
-                                                <div
-                                                    className={`api-settings-storage-usage h-full rounded-full transition-all ${storageEstimate.usageRatio > 0.8 ? 'bg-amber-500' : storageEstimate.usageRatio > 0.6 ? 'bg-yellow-400' : 'bg-gray-900'}`}
-                                                />
-                                            </div>
-                                        )}
-                                        <div className="mt-1.5 text-[10px] text-gray-400">持久化：{storageEstimate?.persisted ? '已开启' : '未开启'}</div>
-                                    </div>
-                                    <button data-testid="settings-request-persistent-storage" type="button" onClick={() => void handleRequestPersistentStorage()} disabled={storageEstimate?.persisted} className={`flex-none rounded-lg px-3.5 py-1.5 text-[12px] font-medium transition ${storageEstimate?.persisted ? 'bg-emerald-50 text-emerald-600 cursor-default' : 'bg-gray-900 text-white hover:bg-gray-800'}`}>
-                                        {storageEstimate?.persisted ? '✓ 已开启' : '请求持久化'}
-                                    </button>
-                                </div>
-                            </SettingsSection>
-
-                            <SettingsSection title="CDN 缓存目录" description="控制远程图片和视频素材的服务端缓存落盘目录，只影响当前机器运行实例。">
-                                {cdnCacheLoading ? (
-                                    <div data-testid="settings-cache-loading" className="rounded-lg bg-gray-50/80 px-4 py-3 text-[12px] text-gray-400">
-                                        正在读取缓存目录状态...
-                                    </div>
-                                ) : (
-                                    <>
-                                        <div className="rounded-xl border border-gray-100 bg-gray-50/80 p-4">
-                                            <div className="flex flex-wrap items-start justify-between gap-3">
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="text-[11px] text-gray-400">当前生效目录</div>
-                                                    <div data-testid="settings-cache-effective-directory" className="mt-1 break-all text-[13px] font-medium text-gray-900">
+                                    ) : (
+                                        <>
+                                            <div className="canvas-settings-row">
+                                                <div>
+                                                    <div className="canvas-settings-note">当前生效目录</div>
+                                                    <div data-testid="settings-cache-effective-directory" className="mt-0.5 break-all text-[13px] font-medium">
                                                         {cdnCacheSettings?.effectiveDirectory || '暂无法获取'}
                                                     </div>
-                                                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-gray-500">
-                                                        <span className={`rounded-full px-2 py-0.5 ${cdnCacheSettings?.isCustomDirectory ? 'bg-gray-900 text-white' : 'border border-gray-200 bg-white text-gray-500'}`}>
-                                                            {cdnCacheSettings?.isCustomDirectory ? '自定义目录' : '默认目录'}
-                                                        </span>
-                                                        <span className={`rounded-full px-2 py-0.5 ${cdnCacheSettings?.writable ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
-                                                            {cdnCacheSettings?.writable ? '可写' : '不可写'}
-                                                        </span>
-                                                        <span className={`rounded-full px-2 py-0.5 ${cdnCacheSettings?.exists ? 'border border-gray-200 bg-white text-gray-500' : 'bg-red-50 text-red-600'}`}>
-                                                            {cdnCacheSettings?.exists ? '目录已就绪' : '目录不存在'}
-                                                        </span>
-                                                    </div>
+                                                    {cdnCacheSettings && (
+                                                        <div className="canvas-settings-note mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
+                                                            <span>{cdnCacheSettings.isCustomDirectory ? '自定义目录' : '默认目录'}</span>
+                                                            <span className={cdnCacheSettings.writable ? 'text-[var(--canvas-success-text)]' : 'text-[var(--canvas-danger-text)]'}>
+                                                                {cdnCacheSettings.writable ? '可写' : '不可写'}
+                                                            </span>
+                                                            <span className={cdnCacheSettings.exists ? undefined : 'text-[var(--canvas-danger-text)]'}>
+                                                                {cdnCacheSettings.exists ? '目录已就绪' : '目录不存在'}
+                                                            </span>
+                                                        </div>
+                                                    )}
                                                 </div>
                                                 <div className="text-right">
-                                                    <div className="text-[11px] text-gray-400">当前占用</div>
-                                                    <div className="mt-1 text-[16px] font-semibold text-gray-900">{formatBytes(cdnCacheSettings?.usageBytes ?? 0)}</div>
-                                                    <div data-testid="settings-cache-file-count" className="mt-1 text-[11px] text-gray-400">
+                                                    <div className="text-sm font-semibold tabular-nums">{formatBytes(cdnCacheSettings?.usageBytes ?? 0)}</div>
+                                                    <div data-testid="settings-cache-file-count" className="canvas-settings-note">
                                                         {(cdnCacheSettings?.fileCount ?? 0)} 个缓存文件
                                                     </div>
                                                 </div>
                                             </div>
-                                        </div>
 
-                                        <LabeledField label="自定义缓存目录" hint="留空时使用默认目录">
-                                            <input
-                                                data-testid="settings-cache-directory-input"
-                                                className={inputClassName()}
-                                                type="text"
-                                                value={cdnCacheDirectoryInput}
-                                                onChange={(event) => setCdnCacheDirectoryInput(event.target.value)}
-                                                placeholder={cdnCacheSettings?.defaultDirectory || '例如 D:\\OpenLovartCache'}
-                                            />
-                                        </LabeledField>
+                                            <details className="canvas-settings-disclosure">
+                                                <summary className="cursor-pointer py-2 text-[13px] font-medium">目录与维护</summary>
+                                                <div className="space-y-2.5 pb-1">
+                                                    <LabeledField label="自定义缓存目录">
+                                                        <input
+                                                            data-testid="settings-cache-directory-input"
+                                                            className={settingsFieldClassName}
+                                                            type="text"
+                                                            value={cdnCacheDirectoryInput}
+                                                            onChange={(event) => setCdnCacheDirectoryInput(event.target.value)}
+                                                            placeholder={cdnCacheSettings?.defaultDirectory || '例如 D:\\OpenLovartCache'}
+                                                        />
+                                                    </LabeledField>
+                                                    <p className="canvas-settings-note break-all">默认目录 {cdnCacheSettings?.defaultDirectory || '暂无法获取'}</p>
+                                                    <p className="canvas-settings-note">切换目录仅影响后续写入，已有缓存留在原目录。</p>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <button
+                                                            data-testid="settings-cache-save-button"
+                                                            type="button"
+                                                            onClick={() => void handleSaveCdnCacheDirectory()}
+                                                            disabled={cdnCacheSaving || cdnCacheClearing}
+                                                            className="canvas-settings-action canvas-settings-primary"
+                                                        >
+                                                            {cdnCacheSaving ? '保存中…' : '保存缓存目录'}
+                                                        </button>
+                                                        <button
+                                                            data-testid="settings-cache-reset-button"
+                                                            type="button"
+                                                            onClick={() => void handleResetCdnCacheDirectory()}
+                                                            disabled={cdnCacheSaving || cdnCacheClearing}
+                                                            className="canvas-settings-action"
+                                                        >
+                                                            恢复默认目录
+                                                        </button>
+                                                        <button
+                                                            data-testid="settings-cache-clear-button"
+                                                            type="button"
+                                                            onClick={() => void handleClearCdnCacheDirectory()}
+                                                            disabled={cdnCacheSaving || cdnCacheClearing}
+                                                            className="canvas-settings-action canvas-settings-danger"
+                                                        >
+                                                            {cdnCacheClearing ? '清理中…' : '清空当前缓存'}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </details>
 
-                                        <div className="space-y-1 rounded-lg border border-gray-100 bg-white px-3 py-2.5 text-[11px] leading-4 text-gray-500">
-                                            <div className="break-all">默认目录：{cdnCacheSettings?.defaultDirectory || '暂无法获取'}</div>
-                                            <div>只影响当前机器运行实例，不会同步到其他设备。切换目录只影响后续写入，旧目录里的缓存不会自动迁移。</div>
-                                        </div>
+                                            {cdnCacheMessage && (
+                                                <div data-testid="settings-cache-message" role="status" className="text-xs text-[var(--canvas-success-text)]">
+                                                    {cdnCacheMessage}
+                                                </div>
+                                            )}
 
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <button
-                                                    data-testid="settings-cache-save-button"
-                                                    type="button"
-                                                    onClick={() => void handleSaveCdnCacheDirectory()}
-                                                    disabled={cdnCacheSaving || cdnCacheClearing}
-                                                    className="rounded-lg bg-gray-900 px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-400"
-                                                >
-                                                    {cdnCacheSaving ? '保存中...' : '保存缓存目录'}
-                                                </button>
-                                                <button
-                                                    data-testid="settings-cache-reset-button"
-                                                    type="button"
-                                                    onClick={() => void handleResetCdnCacheDirectory()}
-                                                    disabled={cdnCacheSaving || cdnCacheClearing}
-                                                    className="rounded-lg border border-gray-200 bg-white px-3.5 py-1.5 text-[12px] font-medium text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-100 disabled:text-gray-300"
-                                                >
-                                                    恢复默认目录
-                                                </button>
-                                            </div>
-                                            <button
-                                                data-testid="settings-cache-clear-button"
-                                                type="button"
-                                                onClick={() => void handleClearCdnCacheDirectory()}
-                                                disabled={cdnCacheSaving || cdnCacheClearing}
-                                                className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-1.5 text-[12px] font-medium text-red-600 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:border-gray-100 disabled:bg-gray-100 disabled:text-gray-300"
-                                            >
-                                                {cdnCacheClearing ? '清理中...' : '清空当前缓存'}
-                                            </button>
-                                        </div>
-
-                                        {cdnCacheMessage && (
-                                            <div data-testid="settings-cache-message" className="rounded-lg border border-emerald-100 bg-emerald-50/70 px-3 py-2 text-[11px] leading-4 text-emerald-600">
-                                                {cdnCacheMessage}
-                                            </div>
-                                        )}
-
-                                        {cdnCacheError && (
-                                            <div data-testid="settings-cache-error" className="rounded-lg border border-red-100 bg-red-50/70 px-3 py-2 text-[11px] leading-4 text-red-600">
-                                                {cdnCacheError}
-                                            </div>
-                                        )}
-                                    </>
-                                )}
-                            </SettingsSection>
-                        </div>
-                    )}
-
-                    {activeTab === 'defaults' && (
-                        <div className="space-y-4">
-                            <SettingsSection title="图片生成默认值" description={`新建图片生成器节点时使用生图平台默认值：${imageProvider.label}。`}>
-                                <div className="grid gap-3 md:grid-cols-2">
-                                    <LabeledField label="默认模型">
-                                        <select title="图片默认模型" data-testid="settings-image-model" className={selectClassName()} value={activeImageDefaults.model} onChange={(event) => updateActiveImageDefaults((current) => ({
-                                            ...current,
-                                            model: event.target.value as WorkbenchSettings['imageDefaults']['model'],
-                                        }))}>
-                                            {imageDefaultModelOptions.map((modelOption) => (
-                                                <option key={modelOption} value={modelOption}>{modelOption}</option>
-                                            ))}
-                                        </select>
-                                    </LabeledField>
-                                    {isGeekNowImage26Model(activeImageDefaults.model) && <>
-                                        <LabeledField label="默认输出格式">
-                                            <select title="图片默认输出格式" className={selectClassName()} value={activeImageDefaults.outputFormat || 'png'}
-                                                onChange={event => updateActiveImageDefaults(current => ({ ...current, outputFormat: event.target.value === 'gif' ? 'gif' : 'png' }))}>
-                                                <option value="png">PNG 图片</option><option value="gif">GIF 动图</option>
-                                            </select>
-                                        </LabeledField>
-                                        {activeImageDefaults.outputFormat === 'gif' && <>
-                                            <LabeledField label="默认 GIF 帧数">
-                                                <input aria-label="默认 GIF 帧数" className={selectClassName()} type="number" min={2} max={64} value={activeImageDefaults.frameCount ?? 9}
-                                                    onChange={event => updateActiveImageDefaults(current => ({ ...current, frameCount: Number(event.target.value) }))} />
-                                            </LabeledField>
-                                            <LabeledField label="默认每帧毫秒">
-                                                <input aria-label="默认 GIF 每帧时长" className={selectClassName()} type="number" min={20} max={2000} step={10} value={activeImageDefaults.frameDurationMs ?? 200}
-                                                    onChange={event => updateActiveImageDefaults(current => ({ ...current, frameDurationMs: Number(event.target.value) }))} />
-                                            </LabeledField>
-                                        </>}
-                                    </>}
-                                    <LabeledField label="默认图片尺寸">
-                                        <select title="图片默认尺寸" data-testid="settings-image-size" className={selectClassName()} value={activeImageDefaults.imageSize} onChange={(event) => updateActiveImageDefaults((current) => ({
-                                            ...current,
-                                            imageSize: event.target.value,
-                                            aspectRatio: isOpenAiGptImageDefaultModel
-                                                ? resolveOpenAiGptImageAspectRatio(event.target.value, current.aspectRatio)
-                                                : current.aspectRatio,
-                                        }))}>
-                                            {imageDefaultSizeOptions.map((value) => (
-                                                <option key={value} value={value}>{value}</option>
-                                            ))}
-                                        </select>
-                                    </LabeledField>
-                                    <LabeledField label={isOpenAiGptImageDefaultModel ? '派生宽高比' : '默认宽高比'}>
-                                        {isOpenAiGptImageDefaultModel ? (
-                                            <div className={`${selectClassName()} flex items-center justify-between`}>
-                                                <span>{derivedOpenAiGptImageDefaultAspectRatio}</span>
-                                                <span className="text-[11px] text-gray-400">{activeImageDefaults.imageSize === 'auto' ? '由模型自动决定' : '由尺寸自动推导'}</span>
-                                            </div>
-                                        ) : (
-                                            <select title="图片默认宽高比" data-testid="settings-image-aspect-ratio" className={selectClassName()} value={activeImageDefaults.aspectRatio} onChange={(event) => updateActiveImageDefaults((current) => ({
-                                                ...current,
-                                                aspectRatio: event.target.value as WorkbenchSettings['imageDefaults']['aspectRatio'],
-                                            }))}>
-                                                {imageDefaultAspectRatioOptions.map((value) => (
-                                                    <option key={value} value={value}>{value}</option>
-                                                ))}
-                                            </select>
-                                        )}
-                                    </LabeledField>
-                                    {!isLocalImageProvider(imageProviderId) && <LabeledField label="默认生成张数">
-                                        <select title="图片默认生成张数" data-testid="settings-image-generate-count" className={selectClassName()} value={activeImageDefaults.generateCount} onChange={(event) => updateActiveImageDefaults((current) => ({
-                                            ...current,
-                                            generateCount: Number(event.target.value) as WorkbenchSettings['imageDefaults']['generateCount'],
-                                        }))}>
-                                            {[1, 2, 3, 4].map((value) => (
-                                                <option key={value} value={value}>{value} 张</option>
-                                            ))}
-                                        </select>
-                                    </LabeledField>}
-                                    {isOpenAiGptImageDefaultModel && !isGeekNowImage26Model(activeImageDefaults.model) && (
-                                        <LabeledField label="默认质量">
-                                            <select title="图片默认质量" data-testid="settings-image-quality" className={selectClassName()} value={activeImageDefaults.quality} onChange={(event) => updateActiveImageDefaults((current) => ({
-                                                ...current,
-                                                quality: isGeekNowImage26Model(current.model) ? resolveGeekNowImageQuality(event.target.value) : resolveOpenAiGptImageQuality(event.target.value),
-                                            }))}>
-                                                {imageDefaultQualityOptions.map((value) => (
-                                                    <option key={value} value={value}>{value}</option>
-                                                ))}
-                                            </select>
-                                        </LabeledField>
+                                            {cdnCacheError && (
+                                                <div data-testid="settings-cache-error" role="alert" className="text-xs text-[var(--canvas-danger-text)]">
+                                                    {cdnCacheError}
+                                                </div>
+                                            )}
+                                        </>
                                     )}
-                                </div>
-                                {isOpenAiGptImageDefaultModel && (
-                                    <div className="mt-3 rounded-lg border border-gray-100 bg-gray-50/80 px-3 py-2 text-[11px] leading-4 text-gray-500">
-                                        gpt-image-2 支持 auto、官方推荐尺寸 preset 和合法自定义尺寸；自定义尺寸需满足最长边不超过 3840、宽高为 16 的倍数、长短边比不超过 3:1，且总像素在 655,360 到 8,294,400 之间。
-                                    </div>
-                                )}
-                            </SettingsSection>
+                                </SettingsSection>
+                            </>
+                        )}
 
-                            <SettingsSection title="视频生成默认值" description={`新建视频生成器节点时使用视频平台默认值：${videoProvider.label}。`}>
-                                <div className="grid gap-3 md:grid-cols-2">
-                                    <LabeledField label="默认模型">
-                                        <select title="视频默认模型" data-testid="settings-video-model" className={selectClassName()} value={activeVideoDefaults.model} onChange={(event) => updateActiveVideoDefaultModel(event.target.value as WorkbenchSettings['videoDefaults']['model'])}>
-                                            {videoDefaultModelOptions.map((modelOption) => (
-                                                <option key={modelOption} value={modelOption}>{VIDEO_MODEL_LABELS[modelOption] || modelOption}</option>
-                                            ))}
-                                        </select>
-                                    </LabeledField>
-                                    <LabeledField label="默认宽高比">
-                                        <select title="视频默认宽高比" data-testid="settings-video-aspect-ratio" className={selectClassName()} value={activeVideoDefaults.aspectRatio} onChange={(event) => updateActiveVideoDefaults((current) => ({ ...current, aspectRatio: event.target.value as WorkbenchSettings['videoDefaults']['aspectRatio'] }))}>
-                                            {videoDefaultAspectRatioOptions.map((value) => (
-                                                <option key={value} value={value}>{value}</option>
-                                            ))}
-                                        </select>
-                                    </LabeledField>
-                                    <LabeledField label="默认时长">
-                                        <select title="视频默认时长" data-testid="settings-video-duration" className={selectClassName()} value={activeVideoDefaults.duration} onChange={(event) => updateActiveVideoDefaults((current) => ({ ...current, duration: event.target.value as WorkbenchSettings['videoDefaults']['duration'] }))}>
-                                            {videoDefaultDurationOptions.map((value) => (
-                                                <option key={value} value={value}>{value}</option>
-                                            ))}
-                                        </select>
-                                    </LabeledField>
-                                    <div className="flex items-center justify-between gap-4 rounded-lg bg-gray-50/80 px-3 py-2.5">
-                                        <div className="min-w-0">
-                                            <div className="text-[13px] font-medium text-gray-800">增强提示词</div>
-                                            <div className="mt-0.5 text-[11px] leading-4 text-gray-400">新建视频生成器时默认启用。</div>
-                                        </div>
-                                        <button title="切换视频增强提示词" data-testid="settings-video-enhance-prompt" type="button" onClick={() => updateActiveVideoDefaults((current) => ({ ...current, enhancePrompt: !current.enhancePrompt }))} className={`flex-none inline-flex h-6 w-10 items-center rounded-full p-0.5 transition ${activeVideoDefaults.enhancePrompt ? 'bg-gray-900' : 'bg-gray-200'}`}>
-                                            <span className={`h-5 w-5 rounded-full bg-white shadow-sm transition ${activeVideoDefaults.enhancePrompt ? 'translate-x-4' : 'translate-x-0'}`} />
-                                        </button>
+                        {activeTab === 'defaults' && (
+                            <>
+                                <SettingsSection title="图片生成">
+                                    <div className="canvas-settings-field-grid">
+                                        <LabeledField label="默认模型">
+                                            <select title="图片默认模型" data-testid="settings-image-model" className={settingsFieldClassName} value={activeImageDefaults.model} onChange={(event) => updateActiveImageDefaults((current) => ({
+                                                ...current,
+                                                model: event.target.value as WorkbenchSettings['imageDefaults']['model'],
+                                            }))}>
+                                                {imageDefaultModelOptions.map((modelOption) => (
+                                                    <option key={modelOption} value={modelOption}>{modelOption}</option>
+                                                ))}
+                                            </select>
+                                        </LabeledField>
+                                        {isGeekNowImage26Model(activeImageDefaults.model) && <>
+                                            <LabeledField label="默认输出格式">
+                                                <select title="图片默认输出格式" className={settingsFieldClassName} value={activeImageDefaults.outputFormat || 'png'}
+                                                    onChange={event => updateActiveImageDefaults(current => ({ ...current, outputFormat: event.target.value === 'gif' ? 'gif' : 'png' }))}>
+                                                    <option value="png">PNG 图片</option><option value="gif">GIF 动图</option>
+                                                </select>
+                                            </LabeledField>
+                                            {activeImageDefaults.outputFormat === 'gif' && <>
+                                                <LabeledField label="默认 GIF 帧数">
+                                                    <input aria-label="默认 GIF 帧数" className={settingsFieldClassName} type="number" min={2} max={64} value={activeImageDefaults.frameCount ?? 9}
+                                                        onChange={event => updateActiveImageDefaults(current => ({ ...current, frameCount: Number(event.target.value) }))} />
+                                                </LabeledField>
+                                                <LabeledField label="默认每帧毫秒">
+                                                    <input aria-label="默认 GIF 每帧时长" className={settingsFieldClassName} type="number" min={20} max={2000} step={10} value={activeImageDefaults.frameDurationMs ?? 200}
+                                                        onChange={event => updateActiveImageDefaults(current => ({ ...current, frameDurationMs: Number(event.target.value) }))} />
+                                                </LabeledField>
+                                            </>}
+                                        </>}
+                                        <LabeledField label="默认图片尺寸">
+                                            <select title="图片默认尺寸" data-testid="settings-image-size" className={settingsFieldClassName} value={activeImageDefaults.imageSize} onChange={(event) => updateActiveImageDefaults((current) => ({
+                                                ...current,
+                                                imageSize: event.target.value,
+                                                aspectRatio: isOpenAiGptImageDefaultModel
+                                                    ? resolveOpenAiGptImageAspectRatio(event.target.value, current.aspectRatio)
+                                                    : current.aspectRatio,
+                                            }))}>
+                                                {imageDefaultSizeOptions.map((value) => (
+                                                    <option key={value} value={value}>{value}</option>
+                                                ))}
+                                            </select>
+                                        </LabeledField>
+                                        <LabeledField label={isOpenAiGptImageDefaultModel ? '派生宽高比' : '默认宽高比'}>
+                                            {isOpenAiGptImageDefaultModel ? (
+                                                <div className={`${settingsFieldClassName} flex flex-wrap items-center justify-between gap-x-2`}>
+                                                    <span>{derivedOpenAiGptImageDefaultAspectRatio}</span>
+                                                    <span className="canvas-settings-note">{activeImageDefaults.imageSize === 'auto' ? '模型决定' : '按尺寸推导'}</span>
+                                                </div>
+                                            ) : (
+                                                <select title="图片默认宽高比" data-testid="settings-image-aspect-ratio" className={settingsFieldClassName} value={activeImageDefaults.aspectRatio} onChange={(event) => updateActiveImageDefaults((current) => ({
+                                                    ...current,
+                                                    aspectRatio: event.target.value as WorkbenchSettings['imageDefaults']['aspectRatio'],
+                                                }))}>
+                                                    {imageDefaultAspectRatioOptions.map((value) => (
+                                                        <option key={value} value={value}>{value}</option>
+                                                    ))}
+                                                </select>
+                                            )}
+                                        </LabeledField>
+                                        {!isLocalImageProvider(imageProviderId) && <LabeledField label="默认生成张数">
+                                            <select title="图片默认生成张数" data-testid="settings-image-generate-count" className={settingsFieldClassName} value={activeImageDefaults.generateCount} onChange={(event) => updateActiveImageDefaults((current) => ({
+                                                ...current,
+                                                generateCount: Number(event.target.value) as WorkbenchSettings['imageDefaults']['generateCount'],
+                                            }))}>
+                                                {[1, 2, 3, 4].map((value) => (
+                                                    <option key={value} value={value}>{value} 张</option>
+                                                ))}
+                                            </select>
+                                        </LabeledField>}
+                                        {isOpenAiGptImageDefaultModel && !isGeekNowImage26Model(activeImageDefaults.model) && (
+                                            <LabeledField label="默认质量">
+                                                <select title="图片默认质量" data-testid="settings-image-quality" className={settingsFieldClassName} value={activeImageDefaults.quality} onChange={(event) => updateActiveImageDefaults((current) => ({
+                                                    ...current,
+                                                    quality: isGeekNowImage26Model(current.model) ? resolveGeekNowImageQuality(event.target.value) : resolveOpenAiGptImageQuality(event.target.value),
+                                                }))}>
+                                                    {imageDefaultQualityOptions.map((value) => (
+                                                        <option key={value} value={value}>{value}</option>
+                                                    ))}
+                                                </select>
+                                            </LabeledField>
+                                        )}
                                     </div>
-                                </div>
-                            </SettingsSection>
-                        </div>
-                    )}
+                                    {isOpenAiGptImageDefaultModel && (
+                                        <details className="canvas-settings-disclosure">
+                                            <summary className="canvas-settings-note cursor-pointer py-1.5">GPT Image 尺寸说明</summary>
+                                            <p className="canvas-settings-note">
+                                                自定义尺寸的宽高需为 16 的倍数，最长边 ≤ 3840，长短边比 ≤ 3:1，总像素 655,360–8,294,400。
+                                            </p>
+                                        </details>
+                                    )}
+                                </SettingsSection>
 
-                    {activeFeatureId && activeFeatureSettings && activeFeatureProvider && (
-                        <div className="space-y-4">
-                            <SettingsSection title={activeFeatureTitle} description={isLocalImageProvider(activeFeatureProvider.id) ? '' : activeFeatureDescription}>
-                                <LabeledField label="API 平台" hint={isLocalImageProvider(activeFeatureProvider.id) ? undefined : activeFeatureProvider.capabilities.geminiNativeImage ? '支持 Gemini 原生生图' : '按当前功能独立生效'}>
+                                <SettingsSection title="视频生成">
+                                    <div className="canvas-settings-field-grid">
+                                        <LabeledField label="默认模型">
+                                            <select title="视频默认模型" data-testid="settings-video-model" className={settingsFieldClassName} value={activeVideoDefaults.model} onChange={(event) => updateActiveVideoDefaultModel(event.target.value as WorkbenchSettings['videoDefaults']['model'])}>
+                                                {videoDefaultModelOptions.map((modelOption) => (
+                                                    <option key={modelOption} value={modelOption}>{VIDEO_MODEL_LABELS[modelOption] || modelOption}</option>
+                                                ))}
+                                            </select>
+                                        </LabeledField>
+                                        <LabeledField label="默认宽高比">
+                                            <select title="视频默认宽高比" data-testid="settings-video-aspect-ratio" className={settingsFieldClassName} value={activeVideoDefaults.aspectRatio} onChange={(event) => updateActiveVideoDefaults((current) => ({ ...current, aspectRatio: event.target.value as WorkbenchSettings['videoDefaults']['aspectRatio'] }))}>
+                                                {videoDefaultAspectRatioOptions.map((value) => (
+                                                    <option key={value} value={value}>{value}</option>
+                                                ))}
+                                            </select>
+                                        </LabeledField>
+                                        <LabeledField label="默认时长">
+                                            <select title="视频默认时长" data-testid="settings-video-duration" className={settingsFieldClassName} value={activeVideoDefaults.duration} onChange={(event) => updateActiveVideoDefaults((current) => ({ ...current, duration: event.target.value as WorkbenchSettings['videoDefaults']['duration'] }))}>
+                                                {videoDefaultDurationOptions.map((value) => (
+                                                    <option key={value} value={value}>{value}</option>
+                                                ))}
+                                            </select>
+                                        </LabeledField>
+                                    </div>
+                                    <div className="canvas-settings-row">
+                                        <span className="text-[13px]">默认增强提示词</span>
+                                        <button
+                                            data-testid="settings-video-enhance-prompt"
+                                            type="button"
+                                            role="switch"
+                                            aria-label="默认增强提示词"
+                                            aria-checked={activeVideoDefaults.enhancePrompt}
+                                            onClick={() => updateActiveVideoDefaults((current) => ({ ...current, enhancePrompt: !current.enhancePrompt }))}
+                                            className="canvas-settings-switch"
+                                        />
+                                    </div>
+                                </SettingsSection>
+                            </>
+                        )}
+
+                        {activeFeatureId && activeFeatureSettings && activeFeatureProvider && (
+                            <div className="space-y-3">
+                                <LabeledField label="API 平台">
                                     <select
                                         data-testid={`settings-${activeFeatureId}-provider`}
-                                        title={`${activeFeatureTitle} 平台`}
-                                        className={selectClassName()}
+                                        className={settingsFieldClassName}
                                         value={activeFeatureSettings.providerId}
                                         onChange={(event) => handleFeatureProviderChange(activeFeatureId, event.target.value)}
                                     >
@@ -911,32 +916,11 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                     </select>
                                 </LabeledField>
 
-                                {!isLocalImageProvider(activeFeatureProvider.id) && <><div className="rounded-lg border border-gray-100 bg-gray-50/80 px-3 py-2.5 text-[11px] leading-4 text-gray-500">
-                                    <div className="font-medium text-gray-700">{activeFeatureProvider.label}</div>
-                                    <div className="mt-1">{activeFeatureProvider.description}</div>
-                                    <div className="mt-1 break-all">默认地址：{activeFeatureProvider.defaultBaseUrl}</div>
-                                </div>
-
-                                {activeFeatureProvider.baseUrlOptions && activeFeatureProvider.baseUrlOptions.length > 0 && (
-                                    <div className="flex flex-wrap gap-2">
-                                        {activeFeatureProvider.baseUrlOptions.map((option) => (
-                                            <button
-                                                key={option.value}
-                                                type="button"
-                                                onClick={() => handleBaseUrlPreset(activeFeatureId, option.value)}
-                                                className={`rounded-lg border px-3 py-1.5 text-[11px] font-medium transition ${activeFeatureSettings.baseUrl === option.value ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'}`}
-                                            >
-                                                {option.label}
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-
-                                <div className="grid gap-3 md:grid-cols-2">
-                                    <LabeledField label="API Base URL" hint="留空时使用当前平台默认地址">
+                                {!isLocalImageProvider(activeFeatureProvider.id) && <>
+                                    <LabeledField label="API Base URL">
                                         <input
                                             data-testid={`settings-${activeFeatureId}-base-url`}
-                                            className={inputClassName()}
+                                            className={settingsFieldClassName}
                                             type="url"
                                             value={activeFeatureSettings.baseUrl}
                                             onChange={(event) => updateFeatureApiSettings(activeFeatureId, (current) => ({
@@ -947,11 +931,27 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                         />
                                     </LabeledField>
 
-                                    <LabeledField label="API Key" hint="仅保存在当前浏览器 localStorage">
-                                        <div className="relative">
+                                    {activeFeatureProvider.baseUrlOptions && activeFeatureProvider.baseUrlOptions.length > 0 && (
+                                        <div className="flex flex-wrap gap-1.5" role="group" aria-label="预设地址">
+                                            {activeFeatureProvider.baseUrlOptions.map((option) => (
+                                                <button
+                                                    key={option.value}
+                                                    type="button"
+                                                    aria-pressed={activeFeatureSettings.baseUrl === option.value}
+                                                    onClick={() => handleBaseUrlPreset(activeFeatureId, option.value)}
+                                                    className="canvas-settings-action"
+                                                >
+                                                    {option.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                    <div className="relative">
+                                        <LabeledField label="API Key" hint="仅保存在此浏览器">
                                             <input
                                                 data-testid={`settings-${activeFeatureId}-api-key`}
-                                                className={`${inputClassName()} pr-10 font-mono`}
+                                                className={`${settingsFieldClassName} pr-10 font-mono`}
                                                 type={revealedKeyFeature === activeFeatureId ? 'text' : 'password'}
                                                 value={activeFeatureSettings.apiKey}
                                                 onChange={(event) => updateFeatureApiSettings(activeFeatureId, (current) => ({
@@ -960,179 +960,198 @@ export function SettingsCenterContent({ mode = 'dialog', onClose }: SettingsCent
                                                 }))}
                                                 placeholder="sk-xxxxxxxxxxxxxxxx"
                                             />
-                                            <button
-                                                title={revealedKeyFeature === activeFeatureId ? '隐藏 API Key' : '显示 API Key'}
-                                                data-testid={`settings-${activeFeatureId}-api-key-toggle`}
-                                                type="button"
-                                                onClick={() => setRevealedKeyFeature((prev) => prev === activeFeatureId ? null : activeFeatureId)}
-                                                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-700"
-                                            >
-                                                {revealedKeyFeature === activeFeatureId ? <EyeOff size={14} /> : <Eye size={14} />}
-                                            </button>
-                                        </div>
-                                    </LabeledField>
-                                </div>
-
-                                <div className="rounded-lg border border-amber-100 bg-amber-50/60 px-3 py-2.5 text-[11px] leading-4 text-amber-600">
-                                    这里的配置只作用于 {activeFeatureTitle}。聊天、生图、视频三类功能互不共享 API Key 和 Base URL。
-                                </div>
+                                        </LabeledField>
+                                        <button
+                                            title={revealedKeyFeature === activeFeatureId ? '隐藏 API Key' : '显示 API Key'}
+                                            data-testid={`settings-${activeFeatureId}-api-key-toggle`}
+                                            type="button"
+                                            onClick={() => setRevealedKeyFeature((prev) => prev === activeFeatureId ? null : activeFeatureId)}
+                                            className="canvas-settings-reveal"
+                                        >
+                                            {revealedKeyFeature === activeFeatureId ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                                        </button>
+                                    </div>
                                 </>}
-                            </SettingsSection>
-                        </div>
-                    )}
+                            </div>
+                        )}
 
-                    {activeTab === 'api' && (
-                        <div className="space-y-4">
-                            <SettingsSection title="Upscayl 服务" description="配置分镜切割 AI 放大的服务地址，只影响当前机器运行实例。">
+                        {activeTab === 'api' && (
+                            <SettingsSection title="Upscayl 服务">
                                 {upscaleServiceLoading ? (
-                                    <div data-testid="settings-upscale-loading" className="rounded-lg bg-gray-50/80 px-4 py-3 text-[12px] text-gray-400">
-                                        正在读取 Upscayl 服务状态...
+                                    <div data-testid="settings-upscale-loading" role="status" className="canvas-settings-note">
+                                        正在读取服务状态…
                                     </div>
                                 ) : (
                                     <>
-                                        <div className="rounded-xl border border-gray-100 bg-gray-50/80 p-4">
-                                            <div className="flex flex-wrap items-start justify-between gap-3">
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="text-[11px] text-gray-400">当前生效地址</div>
-                                                    <div data-testid="settings-upscale-effective-base-url" className="mt-1 break-all text-[13px] font-medium text-gray-900">
-                                                        {upscaleServiceSettings?.effectiveBaseUrl || '暂无法获取'}
-                                                    </div>
-                                                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-gray-500">
-                                                        <span className={`rounded-full px-2 py-0.5 ${upscaleServiceSettings?.isCustomBaseUrl ? 'bg-gray-900 text-white' : 'border border-gray-200 bg-white text-gray-500'}`}>
-                                                            {upscaleServiceSettings?.isCustomBaseUrl ? '自定义地址' : '默认地址'}
-                                                        </span>
-                                                        <span className={`rounded-full px-2 py-0.5 ${upscaleServiceSettings?.health.ok ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
-                                                            {upscaleServiceSettings?.health.ok ? '服务可用' : '服务不可用'}
-                                                        </span>
-                                                        {upscaleServiceSettings?.health.gpu && (
-                                                            <span className="rounded-full border border-gray-200 bg-white px-2 py-0.5">
-                                                                GPU: {upscaleServiceSettings.health.gpu}
-                                                            </span>
-                                                        )}
-                                                    </div>
+                                        <div>
+                                            <div className="canvas-settings-note">当前生效地址</div>
+                                            <div data-testid="settings-upscale-effective-base-url" className="mt-0.5 break-all text-[13px] font-medium">
+                                                {upscaleServiceSettings?.effectiveBaseUrl || '暂无法获取'}
+                                            </div>
+                                            {upscaleServiceSettings && (
+                                                <div className="canvas-settings-note mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
+                                                    <span>{upscaleServiceSettings.isCustomBaseUrl ? '自定义地址' : '默认地址'}</span>
+                                                    <span className={upscaleServiceSettings.health.ok ? 'text-[var(--canvas-success-text)]' : 'text-[var(--canvas-danger-text)]'}>
+                                                        {upscaleServiceSettings.health.ok ? '服务可用' : '服务不可用'}
+                                                    </span>
+                                                    {upscaleServiceSettings.health.gpu && <span>GPU {upscaleServiceSettings.health.gpu}</span>}
                                                 </div>
-                                            </div>
-                                        </div>
-
-                                        <LabeledField label="Upscayl 服务地址" hint="留空时使用默认地址">
-                                            <input
-                                                data-testid="settings-upscale-base-url-input"
-                                                className={inputClassName()}
-                                                type="url"
-                                                value={upscaleServiceBaseUrlInput}
-                                                onChange={(event) => setUpscaleServiceBaseUrlInput(event.target.value)}
-                                                placeholder={upscaleServiceSettings?.defaultBaseUrl || '例如 http://127.0.0.1:3001'}
-                                            />
-                                        </LabeledField>
-
-                                        <div className="space-y-1 rounded-lg border border-gray-100 bg-white px-3 py-2.5 text-[11px] leading-4 text-gray-500">
-                                            <div className="break-all">默认地址：{upscaleServiceSettings?.defaultBaseUrl || '暂无法获取'}</div>
-                                            <div>Next 服务端会代理到这个地址，浏览器不会再直接访问 localhost。切换后建议点一次“检测连接”。</div>
-                                            {upscaleServiceSettings?.health.details && (
-                                                <div className="text-red-500">当前状态：{upscaleServiceSettings.health.details}</div>
                                             )}
-                                        </div>
-
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <button
-                                                data-testid="settings-upscale-save-button"
-                                                type="button"
-                                                onClick={() => void handleSaveUpscaleServiceBaseUrl()}
-                                                disabled={upscaleServiceSaving || upscaleServiceRefreshing}
-                                                className="rounded-lg bg-gray-900 px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-400"
-                                            >
-                                                {upscaleServiceSaving ? '保存中...' : '保存服务地址'}
-                                            </button>
-                                            <button
-                                                data-testid="settings-upscale-reset-button"
-                                                type="button"
-                                                onClick={() => void handleResetUpscaleServiceBaseUrl()}
-                                                disabled={upscaleServiceSaving || upscaleServiceRefreshing}
-                                                className="rounded-lg border border-gray-200 bg-white px-3.5 py-1.5 text-[12px] font-medium text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-100 disabled:text-gray-300"
-                                            >
-                                                恢复默认地址
-                                            </button>
-                                            <button
-                                                data-testid="settings-upscale-refresh-button"
-                                                type="button"
-                                                onClick={() => void refreshUpscaleServiceStatus()}
-                                                disabled={upscaleServiceSaving || upscaleServiceRefreshing}
-                                                className="rounded-lg border border-gray-200 bg-white px-3.5 py-1.5 text-[12px] font-medium text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-100 disabled:text-gray-300"
-                                            >
-                                                {upscaleServiceRefreshing ? '检测中...' : '检测连接'}
-                                            </button>
-                                        </div>
-
-                                        {upscaleServiceMessage && (
-                                            <div data-testid="settings-upscale-message" className="rounded-lg border border-emerald-100 bg-emerald-50/70 px-3 py-2 text-[11px] leading-4 text-emerald-600">
-                                                {upscaleServiceMessage}
                                             </div>
-                                        )}
 
-                                        {upscaleServiceError && (
-                                            <div data-testid="settings-upscale-error" className="rounded-lg border border-red-100 bg-red-50/70 px-3 py-2 text-[11px] leading-4 text-red-600">
-                                                {upscaleServiceError}
+                                            <LabeledField label="Upscayl 服务地址">
+                                                <input
+                                                    data-testid="settings-upscale-base-url-input"
+                                                    className={settingsFieldClassName}
+                                                    type="url"
+                                                    value={upscaleServiceBaseUrlInput}
+                                                    onChange={(event) => setUpscaleServiceBaseUrlInput(event.target.value)}
+                                                    placeholder={upscaleServiceSettings?.defaultBaseUrl || '例如 http://127.0.0.1:3001'}
+                                                />
+                                            </LabeledField>
+
+                                            <p className="canvas-settings-note break-all">服务端默认地址 {upscaleServiceSettings?.defaultBaseUrl || '暂无法获取'}</p>
+                                            {upscaleServiceSettings?.health.details && (
+                                                <p className="text-xs text-[var(--canvas-danger-text)]">{upscaleServiceSettings.health.details}</p>
+                                            )}
+
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <button
+                                                    data-testid="settings-upscale-save-button"
+                                                    type="button"
+                                                    onClick={() => void handleSaveUpscaleServiceBaseUrl()}
+                                                    disabled={upscaleServiceSaving || upscaleServiceRefreshing}
+                                                    className="canvas-settings-action canvas-settings-primary"
+                                                >
+                                                    {upscaleServiceSaving ? '保存中…' : '保存服务地址'}
+                                                </button>
+                                                <button
+                                                    data-testid="settings-upscale-reset-button"
+                                                    type="button"
+                                                    onClick={() => void handleResetUpscaleServiceBaseUrl()}
+                                                    disabled={upscaleServiceSaving || upscaleServiceRefreshing}
+                                                    className="canvas-settings-action"
+                                                >
+                                                    恢复默认地址
+                                                </button>
+                                                <button
+                                                    data-testid="settings-upscale-refresh-button"
+                                                    type="button"
+                                                    onClick={() => void refreshUpscaleServiceStatus()}
+                                                    disabled={upscaleServiceSaving || upscaleServiceRefreshing}
+                                                    className="canvas-settings-action"
+                                                >
+                                                    {upscaleServiceRefreshing ? '检测中…' : '检测连接'}
+                                                </button>
                                             </div>
-                                        )}
-                                    </>
-                                )}
-                            </SettingsSection>
-                        </div>
-                    )}
 
-                    {activeTab === 'account' && (
-                        <div className="space-y-4">
-                            <SettingsSection title="账户信息" description="展示当前登录状态与设置作用范围。">
-                                {user ? (
-                                    <div className="grid gap-3 md:grid-cols-2">
-                                        <div className="rounded-lg bg-gray-50/80 px-4 py-3">
-                                            <div className="text-[11px] text-gray-400">用户</div>
-                                            <div className="mt-0.5 text-[13px] font-semibold text-gray-900">{user.firstName || user.username || '当前用户'}</div>
-                                            <div className="mt-0.5 text-[11px] text-gray-400">{user.primaryEmailAddress?.emailAddress || '暂无邮箱信息'}</div>
-                                        </div>
-                                        <div className="rounded-lg bg-gray-50/80 px-4 py-3">
-                                            <div className="text-[11px] text-gray-400">生效范围</div>
-                                            <div className="mt-0.5 text-[13px] font-semibold text-gray-900">浏览器偏好 + 当前机器运行实例</div>
-                                            <div className="mt-0.5 text-[11px] text-gray-400">API 和工作台设置保存在当前浏览器；CDN 缓存目录与 Upscayl 服务地址作用于当前机器运行实例。</div>
-                                        </div>
-                                    </div>
-                                ) : (
-                                    <div className="rounded-lg bg-gray-50/80 px-4 py-3 text-[13px] text-gray-500">
-                                        当前未登录，设置仍可在本地生效，但不会同步到其他设备。
-                                    </div>
-                                )}
-                            </SettingsSection>
-                        </div>
-                    )}
+                                            {upscaleServiceMessage && (
+                                                <div data-testid="settings-upscale-message" role="status" className="text-xs text-[var(--canvas-success-text)]">
+                                                    {upscaleServiceMessage}
+                                                </div>
+                                            )}
 
-                    <div className={`flex items-center justify-between gap-3 ${mode === 'page' ? '' : 'mt-5 border-t border-gray-100 pt-3'}`}>
-                        <button data-testid="settings-reset-button" type="button" onClick={handleReset} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] text-gray-400 transition hover:bg-red-50 hover:text-red-500">
-                            <Trash2 size={13} /> 恢复默认
-                        </button>
-                        <div className="flex items-center gap-1.5">
-                            {mode === 'dialog' && onClose && (
-                                <button type="button" onClick={onClose} className="rounded-lg px-3 py-1.5 text-[12px] text-gray-500 transition hover:bg-gray-100">
-                                    关闭
-                                </button>
-                            )}
-                            <button data-testid="settings-save-button" type="button" onClick={handleSave} className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-[12px] font-medium transition ${saved ? 'bg-emerald-500 text-white' : 'bg-gray-900 text-white hover:bg-gray-800'}`}>
-                                {saved ? <Check size={13} /> : <Settings size={13} />}
-                                {saved ? '已保存' : mode === 'dialog' ? '保存并关闭' : '保存设置'}
-                            </button>
-                        </div>
+                                            {upscaleServiceError && (
+                                                <div data-testid="settings-upscale-error" role="alert" className="text-xs text-[var(--canvas-danger-text)]">
+                                                    {upscaleServiceError}
+                                                </div>
+                                            )}
+                                        </>
+                                    )}
+                                </SettingsSection>
+                        )}
+
+                        {activeTab === 'account' && (
+                            <>
+                                <SettingsSection title="登录状态">
+                                    {user ? (
+                                        <div className="canvas-settings-row">
+                                            <div>
+                                                <div className="text-[13px] font-medium">{accountName}</div>
+                                                <div className="canvas-settings-note mt-0.5 break-all">{user.primaryEmailAddress?.emailAddress || '暂无邮箱信息'}</div>
+                                            </div>
+                                            <span className="canvas-settings-note">已登录</span>
+                                        </div>
+                                    ) : (
+                                        <p className="canvas-settings-note">未登录，设置在本地生效。</p>
+                                    )}
+                                </SettingsSection>
+                                <SettingsSection title="生效范围">
+                                    <dl className="space-y-2 text-[13px]">
+                                        <div className="canvas-settings-row">
+                                            <dt>模型与工作台设置</dt>
+                                            <dd className="canvas-settings-note">当前浏览器</dd>
+                                        </div>
+                                        <div className="canvas-settings-row">
+                                            <dt>CDN 缓存与 Upscayl</dt>
+                                            <dd className="canvas-settings-note">当前运行实例</dd>
+                                        </div>
+                                    </dl>
+                                </SettingsSection>
+                                <SettingsSection title="重置设置">
+                                    <div className="canvas-settings-row">
+                                        <div>
+                                            <div className="text-[13px] font-medium">恢复全部默认设置</div>
+                                            <p className="canvas-settings-note mt-0.5">工作台、模型接入、缓存目录和 Upscayl 地址。</p>
+                                        </div>
+                                        <button data-testid="settings-reset-button" type="button" onClick={handleReset} className="canvas-settings-action canvas-settings-danger">
+                                            恢复默认
+                                        </button>
+                                    </div>
+                                </SettingsSection>
+                            </>
+                        )}
                     </div>
                 </div>
+                <div className="canvas-settings-account">
+                    <button
+                        type="button"
+                        data-testid="settings-tab-account"
+                        aria-current={activeTab === accountTab.key ? 'page' : undefined}
+                        onClick={() => setActiveTab(accountTab.key)}
+                        className="canvas-settings-nav-button"
+                    >
+                        <UserIcon size={15} aria-hidden="true" />
+                        <span className="min-w-0">
+                            <span className="block font-medium">{accountTab.label}</span>
+                            <span className="canvas-settings-note block truncate" title={accountName}>{accountName}</span>
+                        </span>
+                    </button>
+                </div>
+                <footer className="canvas-settings-actions">
+                    <button
+                        data-testid="settings-save-button"
+                        type="button"
+                        onClick={handleSave}
+                        className="canvas-settings-action canvas-settings-primary"
+                        data-saved={saved}
+                    >
+                        {saved && <Check size={14} aria-hidden="true" />}
+                        {saved ? '已保存' : mode === 'dialog' ? '保存并关闭' : '保存设置'}
+                    </button>
+                </footer>
             </div>
         </div>
     );
 }
 
 interface ApiSettingsDialogProps {
+    commandActions: CanvasCommandAction[];
     onClose: () => void;
 }
 
-export function ApiSettingsDialog({ onClose }: ApiSettingsDialogProps) {
+export function ApiSettingsDialog({ commandActions, onClose }: ApiSettingsDialogProps) {
     const dialogRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        const previousFocus = document.activeElement;
+        dialogRef.current?.focus({ preventScroll: true });
+        return () => {
+            if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+                previousFocus.focus({ preventScroll: true });
+            }
+        };
+    }, []);
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
@@ -1142,7 +1161,7 @@ export function ApiSettingsDialog({ onClose }: ApiSettingsDialogProps) {
         };
 
         const handleEsc = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') onClose();
+            if (event.key === 'Escape' && !event.isComposing) onClose();
         };
 
         document.addEventListener('mousedown', handleClickOutside);
@@ -1155,8 +1174,19 @@ export function ApiSettingsDialog({ onClose }: ApiSettingsDialogProps) {
 
     return createPortal(
         <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/30 px-4 py-6 backdrop-blur-sm animate-in fade-in duration-200">
-            <div ref={dialogRef} className="max-h-full overflow-auto">
-                <SettingsCenterContent onClose={onClose} />
+            <div
+                ref={dialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label="设置中心"
+                tabIndex={-1}
+                className="canvas-settings-dialog w-full min-w-0 outline-none"
+                onKeyDown={(event) => {
+                    if (event.key !== 'Escape') event.stopPropagation();
+                }}
+                onPaste={(event) => event.stopPropagation()}
+            >
+                <SettingsCenterContent commandActions={commandActions} onClose={onClose} />
             </div>
         </div>,
         document.body,

@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Camera, ChevronDown, Clapperboard, Film, Loader2, RotateCcw, X } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Camera, ChevronDown, Clapperboard, Film, Loader2, PanelRightClose, PanelRightOpen, RotateCcw, X } from 'lucide-react';
 import {
   requestStoryboardPlan,
   type StoryboardPlanMode,
@@ -36,6 +36,7 @@ import {
   buildFloatingPanelPositionCss,
   resolveFloatingPanelScale,
   type CanvasVisualViewport,
+  type FloatingPanelScreenPosition,
 } from './floating-panel-position';
 import { useCanvasFloatingPanelFollower } from './use-canvas-floating-panel-follower';
 import {
@@ -45,13 +46,12 @@ import {
   loadStoryboardPlannerStateWithLegacyMigration,
   patchStoryboardPlannerState,
   removeStoryboardPlannerState,
-  saveStoryboardPlannerState,
   type PersistedStoryboardPlannerState,
   type StoryboardPlannerSourceImage as SourceImage,
 } from './storyboard-planner-storage';
 import { runImageGenerationFlow, waitForImageGenerationResult } from './image-generation-flow';
 import { useCanvasImageSelectionEvent } from './generator-panel-shared';
-import { StoryboardPlannerFooter } from './StoryboardPlannerFooter';
+import { StoryboardPlannerFooter, StoryboardPlannerOutputOptions } from './StoryboardPlannerFooter';
 import { StoryboardPlannerSourcePicker } from './StoryboardPlannerSourcePicker';
 import { StoryboardPlannerResultPanel } from './StoryboardPlannerResultPanel';
 import {
@@ -88,6 +88,13 @@ interface StoryboardPlannerPanelProps {
   anchorElement?: Pick<CanvasElement, 'type' | 'x' | 'y' | 'width' | 'height'>;
   visualViewportRef?: React.RefObject<CanvasVisualViewport>;
   style?: CSSProperties;
+  dock?: {
+    collapsed: boolean;
+    isPickingReference: boolean;
+    anchorToImage: boolean;
+    onPlacementChange: (placement: FloatingPanelScreenPosition['placement']) => void;
+    onToggleCollapsed: () => void;
+  };
   selectedModel: string;
   canvasImages: PlannerCanvasImage[];
   selectedCanvasImageIds?: string[];
@@ -248,6 +255,7 @@ export function StoryboardPlannerPanel({
   anchorElement,
   visualViewportRef,
   style,
+  dock,
   selectedModel,
   canvasImages,
   selectedCanvasImageIds = [],
@@ -257,6 +265,7 @@ export function StoryboardPlannerPanel({
   onElementChange,
   onSubmittingChange,
 }: StoryboardPlannerPanelProps) {
+  const isDocked = !!dock;
   const selectedCanvasImage = useMemo(
     () => canvasImages.find((image) => selectedCanvasImageIds.includes(image.id)) ?? null,
     [canvasImages, selectedCanvasImageIds],
@@ -280,7 +289,7 @@ export function StoryboardPlannerPanel({
       for (const img of persisted.sourceImages) {
         const inCanvas = canvasImages.find((c) => c.content === img.content);
         if (inCanvas) out.push({ content: img.content, label: img.label || inCanvas.displayName || '恢复的图片' });
-        else if (isImageRef(img.content)) out.push(img);
+        else if (isImageRef(img.content) || isDataUrl(img.content)) out.push(img);
       }
     }
     // 兼容旧版单图持久化字段
@@ -370,8 +379,10 @@ export function StoryboardPlannerPanel({
   const [copyFeedback, setCopyFeedback] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const resultSectionRef = useRef<HTMLElement>(null);
+  const lastPresentedOutput = useRef({ result, imageUrl: generationState.imageUrl });
   const activeRunRef = useRef(0);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraftSaveRef = useRef<(() => void) | null>(null);
   const storyboardAspectRatio = useMemo(() => getStoryboardCollageAspectRatio(shotCount), [shotCount]);
   const defaultAspectRatioSeed = imageDefaults.aspectRatio === 'auto' ? storyboardAspectRatio : imageDefaults.aspectRatio;
   const effectiveDefaultAspectRatio: AspectRatioOption = isOpenAiGptImageModel && !usesMagicApiProvider
@@ -592,40 +603,39 @@ export function StoryboardPlannerPanel({
     [isOpenAiGptImageModel, storyboardAspectRatio, userAspectRatio, userImageSize],
   );
 
-  // ── 防抖自动保存 (仿 Ninepalacediagramdivision autoSave) ──
-  const scheduleSave = useCallback(() => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      saveStoryboardPlannerState(storageKey, {
-        mode,
-        shotCount,
-        sceneDescription,
-        storyContext,
-        sourceImages,
-        combinedPrompt,
-        result,
-        generationImageUrl: generationState.imageUrl,
-        pendingTaskId: null,
-        userModel,
-        userModelOverride,
-        userAspectRatio,
-        userAspectRatioOverride,
-        userImageSize,
-        userImageSizeOverride,
-        userQuality,
-        userQualityOverride,
-      });
-    }, STORYBOARD_PLANNER_SAVE_DEBOUNCE_MS);
-  }, [mode, shotCount, sceneDescription, storyContext, sourceImages, combinedPrompt, result, generationState.imageUrl, storageKey, userModel, userModelOverride, userAspectRatio, userAspectRatioOverride, userImageSize, userImageSizeOverride, userQuality, userQualityOverride]);
+  const saveDraft = useCallback(() => {
+    patchStoryboardPlannerState(storageKey, {
+      mode,
+      shotCount,
+      sceneDescription,
+      storyContext,
+      sourceImages,
+      ...(isPlanning ? {} : { combinedPrompt, result }),
+      ...(generationState.status === 'rendering' ? {} : { generationImageUrl: generationState.imageUrl }),
+      userModel,
+      userModelOverride,
+      userAspectRatio,
+      userAspectRatioOverride,
+      userImageSize,
+      userImageSizeOverride,
+      userQuality,
+      userQualityOverride,
+    });
+  }, [mode, shotCount, sceneDescription, storyContext, sourceImages, combinedPrompt, result, isPlanning, generationState.imageUrl, generationState.status, storageKey, userModel, userModelOverride, userAspectRatio, userAspectRatioOverride, userImageSize, userImageSizeOverride, userQuality, userQualityOverride]);
 
-  // 每次关键 state 变化时触发自动保存
   useEffect(() => {
-    scheduleSave();
-    return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [scheduleSave]);
+    pendingDraftSaveRef.current = saveDraft;
+    const timer = setTimeout(() => {
+      pendingDraftSaveRef.current = null;
+      saveDraft();
+    }, STORYBOARD_PLANNER_SAVE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [saveDraft]);
 
   useEffect(() => () => {
     activeRunRef.current += 1;
+    pendingDraftSaveRef.current?.();
+    pendingDraftSaveRef.current = null;
   }, []);
 
   // ── 挂载时恢复未完成的「生成提示词」任务 ──
@@ -841,7 +851,7 @@ export function StoryboardPlannerPanel({
     setGenerationState({ status: 'idle', progress: 0, imageUrl: null, error: null });
 
     // 立即标记「提示词生成中」，面板卸载后重新打开可恢复 spinner
-    patchStoryboardPlannerState(storageKey, { isPlanningPending: true });
+    patchStoryboardPlannerState(storageKey, { isPlanningPending: true, result: null, combinedPrompt: '', generationImageUrl: null });
 
     try {
       const resolvedImages = await Promise.all(imageSeeds.map((s) => resolveReferenceImage(s)));
@@ -912,7 +922,7 @@ export function StoryboardPlannerPanel({
     syncPlannerElement(createGenerationIdlePatch({ progress: 0 }));
 
     // 立即标记「宫格图生成中」，面板卸载后重新打开可恢复 spinner
-    patchStoryboardPlannerState(storageKey, { isGeneratingBoardPending: true });
+    patchStoryboardPlannerState(storageKey, { isGeneratingBoardPending: true, generationImageUrl: null });
 
     try {
       const resolvedImages = await Promise.all(imageSeeds.map((s) => resolveReferenceImage(s)));
@@ -962,7 +972,7 @@ export function StoryboardPlannerPanel({
       }
 
       setGenerationState({ status: 'done', progress: 100, imageUrl: finalImageUrl, error: null });
-      onCreateDraft(result, imageSeeds, finalImageUrl, finalPrompt);
+      if (!isDocked) onCreateDraft(result, imageSeeds, finalImageUrl, finalPrompt);
     } catch (error) {
       // 清除 pendingTaskId（即使面板已卸载）
       patchStoryboardPlannerState(storageKey, { pendingTaskId: null, isGeneratingBoardPending: false });
@@ -979,7 +989,7 @@ export function StoryboardPlannerPanel({
         setIsGeneratingBoard(false);
       }
     }
-  }, [clearPlannerGenerationState, combinedPrompt, effectiveAspectRatio, elementId, onCreateDraft, onSubmittingChange, resolveReferenceImage, result, sourceImages, storageKey, syncPlannerElement, userImageSize, userModel, userQuality]);
+  }, [clearPlannerGenerationState, combinedPrompt, effectiveAspectRatio, elementId, isDocked, onCreateDraft, onSubmittingChange, resolveReferenceImage, result, sourceImages, storageKey, syncPlannerElement, userImageSize, userModel, userQuality]);
 
   const handleImportStoryboardBoardToCanvas = useCallback(() => {
     if (!result || !generationState.imageUrl) {
@@ -995,145 +1005,40 @@ export function StoryboardPlannerPanel({
   }, [combinedPrompt, generationState.imageUrl, onCreateDraft, result, sourceImages]);
   const panelPositionClassName = useMemo(() => buildFloatingPanelPositionClassName('storyboard-planner-panel-position', elementId), [elementId]);
   const panelPositionCss = useMemo(() => buildFloatingPanelPositionCss(panelPositionClassName, style), [panelPositionClassName, style]);
+  const dockCollapsed = !!(dock?.collapsed || dock?.isPickingReference);
   useCanvasFloatingPanelFollower({
     panelRef,
     anchorElement,
     visualViewportRef,
-    panelScale: resolveFloatingPanelScale(style?.transform),
-    fallbackPanelWidth: 560,
+    enabled: !dock || (dock.anchorToImage && !dockCollapsed),
+    panelScale: dock ? 1 : resolveFloatingPanelScale(style?.transform),
+    fallbackPanelWidth: dock ? 420 : 560,
+    gap: dock ? 16 : undefined,
+    marginLeft: dock ? 76 : undefined,
+    marginTop: dock ? 64 : undefined,
+    sidePlacement: dock ? 'right-or-dock' : undefined,
+    avoidPanelSelector: dock ? '[data-testid="image-generator-panel"], [data-testid="video-generator-panel"]' : undefined,
+    onPlacementChange: dock?.onPlacementChange,
   });
 
-  return (
-    <>
-    <style>{panelPositionCss}</style>
-    <div
-      ref={panelRef}
-      data-testid="storyboard-planner-panel"
-      className={`${panelPositionClassName} canvas-theme-panel-elevated absolute z-[140] flex w-[min(560px,calc(100vw-40px))] max-h-[min(92vh,960px)] flex-col overflow-hidden rounded-xl`}
-      onMouseDown={(event) => event.stopPropagation()}
-    >
-      <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" aria-label="上传分镜参考图" onChange={handleFileChange} />
+  useLayoutEffect(() => {
+    if (!isDocked || dockCollapsed) return;
 
-      {/* ─── 头部 ─── */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-800 text-white">
-            <Clapperboard size={13} />
-          </div>
-          <div>
-            <div className="text-[13px] font-semibold text-slate-800">分镜规划</div>
-            <div className="text-[10px] text-slate-400">{mode === 'shot' ? '分镜模式' : '故事模式'} · {shotCount} 格</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-0.5">
-          <button type="button" onClick={handleReset} className="canvas-panel-close flex h-6 w-6 items-center justify-center rounded transition-colors" title="重置所有数据">
-            <RotateCcw size={12} />
-          </button>
-          <button type="button" onClick={onClose} className="canvas-panel-close flex h-6 w-6 items-center justify-center rounded transition-colors" title="关闭">
-            <X size={13} />
-          </button>
-        </div>
-      </div>
+    const imageUrl = generationState.imageUrl;
+    const previous = lastPresentedOutput.current;
+    lastPresentedOutput.current = { result, imageUrl };
+    if (!result || (previous.result === result && previous.imageUrl === imageUrl)) return;
 
-      {/* ─── 可滚动主体 ─── */}
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+    const section = resultSectionRef.current;
+    const body = section?.parentElement;
+    if (section && body) {
+      body.scrollTop += section.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
+    }
+  }, [dockCollapsed, generationState.imageUrl, isDocked, result]);
 
-        <StoryboardPlannerSourcePicker
-          sourceImages={sourceImages}
-          canvasImages={canvasImages}
-          showCanvasPicker={showCanvasPicker}
-          maxSourceImages={MAX_SOURCE_IMAGES}
-          onUploadClick={handleUploadClick}
-          onToggleCanvasPicker={() => setShowCanvasPicker((value) => !value)}
-          onRequestCanvasSelect={onRequestCanvasSelect}
-          onRemoveSourceImage={removeSourceImage}
-          onToggleSourceImage={toggleSourceImage}
-        />
-
-        {/* ② 分镜方式 + 格数 */}
-        <section>
-          <SectionLabel step={2}>分镜方式与格数</SectionLabel>
-          {/* 分段式模式切换 */}
-          <div className="canvas-segmented-control flex overflow-hidden rounded-md p-0.5">
-            <button type="button" onClick={() => setMode('shot')} className={`canvas-segmented-option flex flex-1 items-center justify-center gap-1.5 rounded py-1.5 text-[12px] font-semibold transition-all ${mode === 'shot' ? 'is-active' : ''}`}>
-              <Camera size={13} />
-              分镜模式
-            </button>
-            <button type="button" onClick={() => setMode('story')} className={`canvas-segmented-option flex flex-1 items-center justify-center gap-1.5 rounded py-1.5 text-[12px] font-semibold transition-all ${mode === 'story' ? 'is-active' : ''}`}>
-              <Film size={13} />
-              故事模式
-            </button>
-          </div>
-          {/* 格数选择（下拉选择器） */}
-          <div className="mt-2 relative">
-            <select
-              value={shotCount}
-              onChange={(event) => setShotCount(Number(event.target.value))}
-              title="选择分镜格数"
-              aria-label="选择分镜格数"
-              className="canvas-settings-input w-full appearance-none rounded-md px-3 py-1.5 pr-8 text-[12px] font-semibold outline-none transition-all cursor-pointer"
-            >
-              {SHOT_COUNT_OPTIONS.map((option) => (
-                <option key={option} value={option}>
-                  {option} 格 ({SHOT_COUNT_GRID_LABELS[option]})
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={12} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          </div>
-        </section>
-
-        {/* ③ 补充说明 */}
-        <section>
-          <SectionLabel step={3}>补充说明（选填）</SectionLabel>
-          <textarea
-            value={sceneDescription}
-            onChange={(event) => setSceneDescription(event.target.value)}
-            placeholder="描述画面场景、风格或构图要求，例如：现代都市夜景、古风庭院月色..."
-            className="canvas-settings-input h-14 w-full resize-none rounded-md px-3 py-2 text-[12px] leading-5 outline-none placeholder:text-[var(--canvas-text-tertiary)] transition-all"
-          />
-          {mode === 'story' && (
-            <textarea
-              value={storyContext}
-              onChange={(event) => setStoryContext(event.target.value)}
-              placeholder="故事设定，例如：两个青梅竹马重逢的故事，女主角是画家，男主角是归国音乐家..."
-              className="canvas-settings-input mt-1.5 h-14 w-full resize-none rounded-md px-3 py-2 text-[12px] leading-5 outline-none placeholder:text-[var(--canvas-text-tertiary)] transition-all"
-            />
-          )}
-        </section>
-
-        {/* 错误提示 */}
-        {errorMsg && (
-          <div className="canvas-danger-soft flex items-start gap-2 rounded-md px-3 py-2 text-[12px]">
-            <X size={12} className="mt-0.5 shrink-0 text-rose-400" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-        {generationState.error && (
-          <div className="canvas-warning-surface flex items-start gap-2 rounded-md px-3 py-2 text-[12px]">
-            <Loader2 size={12} className="mt-0.5 shrink-0 text-amber-400" />
-            <span>{generationState.error}</span>
-          </div>
-        )}
-
-        {result && (
-          <StoryboardPlannerResultPanel
-            result={result}
-            generationState={generationState}
-            combinedPrompt={combinedPrompt}
-            copyFeedback={copyFeedback}
-            onCombinedPromptChange={setCombinedPrompt}
-            onCopyPrompt={handleCopyPrompt}
-            onImportStoryboardBoardToCanvas={handleImportStoryboardBoardToCanvas}
-          />
-        )}
-      </div>
-
-      <StoryboardPlannerFooter
-        hasResult={!!result}
-        combinedPrompt={combinedPrompt}
-        isPlanning={isPlanning}
-        isGeneratingBoard={isGeneratingBoard}
+  const outputOptions = (
+      <StoryboardPlannerOutputOptions
+        compact={!!dock}
         imageDefaults={imageDefaults}
         isOpenAiGptImageModel={isOpenAiGptImageModel}
         supportsOpenAiGptExperimentalSize={supportsOpenAiGptExperimentalSize}
@@ -1155,9 +1060,6 @@ export function StoryboardPlannerPanel({
         availableImageSizeOptions={availableImageSizeOptions}
         availableImageQualityOptions={availableImageQualityOptions}
         modelOptions={modelOptions as ImageGenerationDefaults['model'][]}
-        onClose={onClose}
-        onBuildStoryboardPrompt={() => void handleBuildStoryboardPrompt()}
-        onGenerateStoryboardBoard={() => void handleGenerateStoryboardBoard()}
         onApplyExperimentalUserImageSize={handleApplyExperimentalUserImageSize}
         setUserAspectRatio={setUserAspectRatio}
         setUserAspectRatioOverride={setUserAspectRatioOverride}
@@ -1174,6 +1076,181 @@ export function StoryboardPlannerPanel({
         setShowQualityMenu={setShowQualityMenu}
         setShowModelMenu={setShowModelMenu}
       />
+  );
+  const outputSummary = [userModel, effectiveAspectRatio, userImageSize, isOpenAiGptImageModel ? userQuality : null].filter(Boolean).join(' · ');
+
+  return (
+    <>
+    {!dock && <style>{panelPositionCss}</style>}
+    <div
+      ref={panelRef}
+      data-testid="storyboard-planner-panel"
+      data-presentation={dock ? 'dock' : 'floating'}
+      data-collapsed={dock ? dockCollapsed : undefined}
+      role={dock ? 'complementary' : undefined}
+      aria-label={dock ? '分镜规划' : undefined}
+      className={dock
+        ? 'canvas-storyboard-dock canvas-context-glass canvas-theme-panel-elevated'
+        : `${panelPositionClassName} canvas-theme-panel-elevated absolute z-[140] flex w-[min(560px,calc(100vw-40px))] max-h-[min(92vh,960px)] flex-col overflow-hidden rounded-xl`}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" aria-label="上传分镜参考图" onChange={handleFileChange} />
+
+      {/* ─── 头部 ─── */}
+      <div className={dock ? 'canvas-storyboard-dock-header' : 'flex shrink-0 items-center justify-between gap-2 px-4 py-2.5'}>
+        <div className="flex items-center gap-2">
+          <div className={dock ? 'text-[var(--canvas-text-secondary)]' : 'flex h-6 w-6 items-center justify-center rounded-md bg-slate-800 text-white'}>
+            <Clapperboard size={13} />
+          </div>
+          <div>
+            <div className="text-[13px] font-semibold text-slate-800">分镜规划</div>
+            {!dock && <div className="text-[10px] text-slate-400">{mode === 'shot' ? '分镜模式' : '故事模式'} · {shotCount} 格</div>}
+          </div>
+          {dock?.isPickingReference && <span className="text-[11px] text-[var(--canvas-text-secondary)]">点选参考图</span>}
+          {dockCollapsed && (isPlanning || isGeneratingBoard) && (
+            <span className="flex items-center gap-1 text-[11px] text-[var(--canvas-text-secondary)]" role="status">
+              <Loader2 size={12} className="animate-spin" /> 生成中
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-0.5">
+          {!dockCollapsed && <button type="button" onClick={handleReset} className="canvas-context-icon-action" title="重置所有数据">
+            <RotateCcw size={12} />
+          </button>}
+          {dock && !dock.isPickingReference && (
+            <button type="button" onClick={dock.onToggleCollapsed} className="canvas-context-icon-action" aria-expanded={!dockCollapsed} title={dockCollapsed ? '展开分镜规划' : '收起分镜规划'}>
+              {dockCollapsed ? <PanelRightOpen size={14} /> : <PanelRightClose size={14} />}
+            </button>
+          )}
+          <button type="button" onClick={onClose} className="canvas-context-icon-action" title="关闭" aria-label={dock ? '关闭分镜规划' : undefined}>
+            <X size={13} />
+          </button>
+        </div>
+      </div>
+
+      {/* ─── 可滚动主体 ─── */}
+      <div hidden={dockCollapsed} className={dock ? 'canvas-storyboard-dock-body space-y-2.5 p-3' : 'flex-1 overflow-y-auto px-4 py-3 space-y-4'}>
+
+        <StoryboardPlannerSourcePicker
+          compact={!!dock}
+          sourceImages={sourceImages}
+          canvasImages={canvasImages}
+          showCanvasPicker={showCanvasPicker}
+          maxSourceImages={MAX_SOURCE_IMAGES}
+          onUploadClick={handleUploadClick}
+          onToggleCanvasPicker={() => setShowCanvasPicker((value) => !value)}
+          onRequestCanvasSelect={onRequestCanvasSelect}
+          onRemoveSourceImage={removeSourceImage}
+          onToggleSourceImage={toggleSourceImage}
+        />
+
+        {/* ② 分镜方式 + 格数 */}
+        <section className={dock ? 'canvas-storyboard-dock-mode' : undefined}>
+          {!dock && <SectionLabel step={2}>分镜方式与格数</SectionLabel>}
+          {/* 分段式模式切换 */}
+          <div className="canvas-segmented-control flex overflow-hidden rounded-md p-0.5">
+            <button type="button" onClick={() => setMode('shot')} aria-pressed={mode === 'shot'} className={`canvas-segmented-option flex flex-1 items-center justify-center gap-1.5 rounded py-1.5 text-[12px] font-semibold transition-all ${mode === 'shot' ? 'is-active' : ''}`}>
+              <Camera size={13} />
+              分镜模式
+            </button>
+            <button type="button" onClick={() => setMode('story')} aria-pressed={mode === 'story'} className={`canvas-segmented-option flex flex-1 items-center justify-center gap-1.5 rounded py-1.5 text-[12px] font-semibold transition-all ${mode === 'story' ? 'is-active' : ''}`}>
+              <Film size={13} />
+              故事模式
+            </button>
+          </div>
+          {/* 格数选择（下拉选择器） */}
+          <div className={dock ? 'relative' : 'mt-2 relative'}>
+            <select
+              value={shotCount}
+              onChange={(event) => setShotCount(Number(event.target.value))}
+              title="选择分镜格数"
+              aria-label="选择分镜格数"
+              className="canvas-settings-input h-full min-h-8 w-full appearance-none rounded-md px-2.5 py-1.5 pr-6 text-[12px] font-semibold outline-none transition-all cursor-pointer"
+            >
+              {SHOT_COUNT_OPTIONS.map((option) => (
+                <option key={option} value={option}>
+                  {option} 格 ({SHOT_COUNT_GRID_LABELS[option]})
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={12} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          </div>
+        </section>
+
+        {/* ③ 补充说明 */}
+        <section>
+          {!dock && <SectionLabel step={3}>补充说明（选填）</SectionLabel>}
+          <textarea
+            value={sceneDescription}
+            onChange={(event) => setSceneDescription(event.target.value)}
+            aria-label="补充说明（选填）"
+            placeholder={dock ? '补充场景、风格或构图（选填）' : '描述画面场景、风格或构图要求，例如：现代都市夜景、古风庭院月色...'}
+            className="canvas-settings-input block h-14 w-full resize-none rounded-md px-3 py-2 text-[12px] leading-5 outline-none placeholder:text-[var(--canvas-text-tertiary)] transition-all"
+          />
+          {mode === 'story' && (
+            <textarea
+              value={storyContext}
+              onChange={(event) => setStoryContext(event.target.value)}
+              aria-label="故事设定"
+              placeholder={dock ? '补充故事设定（选填）' : '故事设定，例如：两个青梅竹马重逢的故事，女主角是画家，男主角是归国音乐家...'}
+              className="canvas-settings-input mt-1.5 h-14 w-full resize-none rounded-md px-3 py-2 text-[12px] leading-5 outline-none placeholder:text-[var(--canvas-text-tertiary)] transition-all"
+            />
+          )}
+        </section>
+
+        {dock && (
+          <details className="canvas-storyboard-dock-output">
+            <summary>
+              <ChevronDown size={12} aria-hidden="true" />
+              <span className="shrink-0 font-semibold">输出参数</span>
+              <span className="min-w-0 flex-1 truncate text-right text-[var(--canvas-text-secondary)]" title={outputSummary}>{outputSummary}</span>
+            </summary>
+            <div className="p-2.5 pt-1">{outputOptions}</div>
+          </details>
+        )}
+
+        {/* 错误提示 */}
+        {errorMsg && (
+          <div role="alert" className="canvas-danger-soft flex items-start gap-2 rounded-md px-3 py-2 text-[12px]">
+            <X size={12} className="mt-0.5 shrink-0 text-rose-400" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+        {generationState.error && (
+          <div role="alert" className="canvas-warning-surface flex items-start gap-2 rounded-md px-3 py-2 text-[12px]">
+            <Loader2 size={12} className="mt-0.5 shrink-0 text-amber-400" />
+            <span>{generationState.error}</span>
+          </div>
+        )}
+
+        {result && (
+          <StoryboardPlannerResultPanel
+            sectionRef={resultSectionRef}
+            result={result}
+            generationState={generationState}
+            combinedPrompt={combinedPrompt}
+            copyFeedback={copyFeedback}
+            onCombinedPromptChange={setCombinedPrompt}
+            onCopyPrompt={handleCopyPrompt}
+            onImportStoryboardBoardToCanvas={dock ? undefined : handleImportStoryboardBoardToCanvas}
+          />
+        )}
+      </div>
+
+      {!dockCollapsed && (
+        <StoryboardPlannerFooter
+          compact={!!dock}
+          hasResult={!!result}
+          combinedPrompt={combinedPrompt}
+          isPlanning={isPlanning}
+          isGeneratingBoard={isGeneratingBoard}
+          outputOptions={outputOptions}
+          onClose={onClose}
+          onBuildStoryboardPrompt={() => void handleBuildStoryboardPrompt()}
+          onGenerateStoryboardBoard={() => void handleGenerateStoryboardBoard()}
+          onImport={dock && result && generationState.imageUrl ? handleImportStoryboardBoardToCanvas : undefined}
+        />
+      )}
     </div>
     </>
   );

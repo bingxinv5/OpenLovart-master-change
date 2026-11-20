@@ -58,6 +58,20 @@ function appendSerializedReferenceImages(target: string[], serialized?: string) 
     }
 }
 
+function getFlowReferenceImages(source: CanvasElement, elements: ReadonlyMap<string, CanvasElement>) {
+    if (!source.content) return undefined;
+    const images = [source.content];
+    if (source.type === 'image' && source.flowReferenceImages?.trim()) {
+        appendSerializedReferenceImages(images, source.flowReferenceImages);
+    } else {
+        const hasConnector = source.linkedElements?.some(id => elements.get(id)?.type === 'connector');
+        if (source.type !== 'image' || (!source.referenceImageId && !hasConnector)) {
+            appendSerializedReferenceImages(images, source.savedReferenceImages);
+        }
+    }
+    return JSON.stringify(images);
+}
+
 function parseSerializedFrameImages(serialized?: string): Array<{ id: string; image: string; imageType: string; name: string }> {
     if (!serialized?.trim()) {
         return [];
@@ -249,6 +263,7 @@ function buildReferenceTargetAttrs(
     sourceElement: ReferenceSourceElement,
     anchorPoint: CanvasPoint,
     groupId: string,
+    elements: ReadonlyMap<string, CanvasElement>,
 ): Omit<CanvasElement, 'id' | 'type'> {
     const { width, height } = getReferenceTargetSize(type);
     const baseAttrs: Omit<CanvasElement, 'id' | 'type'> = {
@@ -266,7 +281,7 @@ function buildReferenceTargetAttrs(
         return {
             ...baseAttrs,
             savedReferenceImages: sourceElement.type === 'image'
-                ? mergeSerializedImageReferences(undefined, [sourceElement.content])
+                ? getFlowReferenceImages(sourceElement, elements)
                 : undefined,
         };
     }
@@ -536,7 +551,8 @@ export function useCanvasFlowConnection({
             }
 
             const groupId = sourceElement.groupId || uuidv4();
-            const targetElement = buildGeneratorElement(type, buildReferenceTargetAttrs(type, sourceElement, anchorPoint, groupId)) as CanvasElement & { type: ReferenceConnectionTargetType };
+            const attrs = buildReferenceTargetAttrs(type, sourceElement, anchorPoint, groupId, elementsMapRef.current);
+            const targetElement = buildGeneratorElement(type, attrs) as CanvasElement & { type: ReferenceConnectionTargetType };
             const connectorElement = createReferenceConnector(sourceElement.id, targetElement.id, groupId);
             targetElement.linkedElements = appendLinkedElements(targetElement, [connectorElement.id]);
 
@@ -612,19 +628,6 @@ export function useCanvasFlowConnection({
         const spacing = 120;
         const groupId = uuidv4();
         const generatorId = uuidv4();
-        const hasLinkedFlowConnector = latestSourceElement.linkedElements?.some((linkedId) => elementsMapRef.current.get(linkedId)?.type === 'connector') ?? false;
-        const shouldInheritSavedReferences = !(latestSourceElement.type === 'image' && (latestSourceElement.referenceImageId || hasLinkedFlowConnector));
-
-        const inheritedReferenceImages = (() => {
-            const nextImages = [latestSourceElement.content];
-            if (latestSourceElement.type === 'image' && latestSourceElement.flowReferenceImages?.trim()) {
-                appendSerializedReferenceImages(nextImages, latestSourceElement.flowReferenceImages);
-            } else if (shouldInheritSavedReferences && latestSourceElement.savedReferenceImages?.trim()) {
-                appendSerializedReferenceImages(nextImages, latestSourceElement.savedReferenceImages);
-            }
-
-            return nextImages.length > 0 ? JSON.stringify(nextImages) : undefined;
-        })();
 
         const generatorElement: CanvasElement = {
             ...buildGeneratorElement('image-generator', {
@@ -634,7 +637,7 @@ export function useCanvasFlowConnection({
                 height: latestSourceElement.height || 400,
                 referenceImageId: undefined,
                 savedPrompt: latestSourceElement.savedPrompt || '',
-                savedReferenceImages: inheritedReferenceImages,
+                savedReferenceImages: getFlowReferenceImages(latestSourceElement, elementsMapRef.current),
                 groupId,
                 linkedElements: [latestSourceElement.id],
             }),

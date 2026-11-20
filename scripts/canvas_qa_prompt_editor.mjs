@@ -58,7 +58,7 @@ const checks = [
     await editor.press('ControlOrMeta+A');
     await editor.press('Backspace');
     assert.equal(await readPrompt(editor), '');
-    assert.equal(await page.getByTestId('image-generator-panel').getByRole('button', { name: '生成' }).isDisabled(), true);
+    assert.equal(await page.getByTestId('image-generator-panel').getByRole('button', { name: '生成', exact: true }).isDisabled(), true);
     await editor.press('ControlOrMeta+Z');
     assert.equal(await readPrompt(editor), '甲\n');
     await editor.press('ControlOrMeta+Shift+Z');

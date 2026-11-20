@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Layers3, Search } from 'lucide-react';
-import { PanelShell, PanelBadge } from './PanelShell';
+import { PanelShell, PanelBadge, type PanelComparison } from './PanelShell';
 import layersPanelTestEvents from '@/lib/testing/layers-panel-test-events.json';
 import type { StoryboardMetaTemplateEntry, StoryboardMetaTemplateValue } from '@/lib/storyboard-meta-presets';
 import { parseStoryboardShotCode, validateStoryboardDuration } from '@/lib/storyboard-utils';
@@ -69,6 +69,7 @@ interface LayersPanelProps {
         active: boolean;
     }>;
     onClose?: () => void;
+    comparison?: PanelComparison;
 }
 
 type StoryboardNavigationScope = 'issues' | 'invalid' | 'partial' | 'untracked';
@@ -102,29 +103,25 @@ function LayerVirtualList({
     renderRow: (row: FlattenedLayerRow) => React.ReactNode;
 }) {
     return (
-        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-2 py-1.5">
-            <div
-                data-testid="layers-root-drop-zone"
-                className={`mb-1 rounded-md border border-dashed px-2.5 py-1.5 text-[10px] font-medium transition-all ${draggingId ? 'border-slate-300 bg-slate-50 text-slate-500' : 'border-transparent bg-transparent text-transparent h-0 overflow-hidden p-0 mb-0'} ${parentDropTarget === 'root' ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : ''}`}
-                onDragOver={onRootDragOver}
-                onDragLeave={onRootDragLeave}
-                onDrop={onRootDrop}
-            >
-                拖到这里移出画板
-            </div>
+        <div ref={scrollContainerRef} className="canvas-dock-list" data-testid="layers-scroll">
             {draggingId && (
-                <div className="sticky top-0 z-10 mb-1 rounded-md border border-blue-200 bg-blue-50/95 px-2.5 py-1.5 text-[11px] font-medium text-blue-700 shadow-sm backdrop-blur-sm" data-testid="layers-drag-hint">
-                    {dragHintLabel}
-                </div>
+                <>
+                    <div
+                        data-testid="layers-root-drop-zone"
+                        className={`mb-1 rounded-md border border-dashed px-2.5 py-1.5 text-[10px] font-medium ${parentDropTarget === 'root' ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-300 bg-slate-50 text-slate-500'}`}
+                        onDragOver={onRootDragOver}
+                        onDragLeave={onRootDragLeave}
+                        onDrop={onRootDrop}
+                    >
+                        拖到这里移出画板
+                    </div>
+                    <div className="sticky top-0 z-10 mb-1 rounded-md border border-blue-200 bg-blue-50/95 px-2.5 py-1.5 text-[11px] font-medium text-blue-700 shadow-sm backdrop-blur-sm" data-testid="layers-drag-hint">
+                        {dragHintLabel}
+                    </div>
+                </>
             )}
             {filteredRowsState.rows.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/80 px-4 text-center">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-slate-400 shadow-sm ring-1 ring-slate-200">
-                        <Layers3 size={16} />
-                    </div>
-                    <div className="mt-2 text-[12px] font-medium text-slate-700">{flattenedRowCount === 0 ? '画布还没有可管理的图层' : '当前筛选没有匹配图层'}</div>
-                    <p className="mt-1 text-[11px] leading-4 text-slate-500">{flattenedRowCount === 0 ? '添加形状、图片或画板后，这里会自动显示层级结构。' : '可以尝试修改搜索词或切换筛选类型。'}</p>
-                </div>
+                <p className="canvas-dock-empty">{flattenedRowCount === 0 ? '暂无图层' : '当前筛选没有匹配图层'}</p>
             ) : (
                 <div className="relative layers-virtual-list-height">
                     <style>{`.layers-virtual-list-height { height: ${Math.max(0, filteredRowsState.totalHeight)}px; }`}</style>
@@ -155,6 +152,7 @@ export function LayersPanel({
     historySummary,
     historyTimeline = [],
     onClose,
+    comparison,
 }: LayersPanelProps) {
     const rootRef = useRef<HTMLDivElement | null>(null);
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -250,7 +248,7 @@ export function LayersPanel({
     useEffect(() => {
         const targetId = highlightedIds[0];
         const container = scrollContainerRef.current;
-        if (!targetId || !container) return;
+        if (!targetId || !container?.clientHeight) return;
         const targetRow = filteredRowsState.rows.find((row) => row.element.id === targetId);
         if (!targetRow) return;
 
@@ -263,16 +261,18 @@ export function LayersPanel({
         if (!container) return;
 
         const syncViewport = () => {
+            if (!container.clientHeight) return;
             setViewportHeight(container.clientHeight);
             setScrollTop(container.scrollTop);
         };
 
         syncViewport();
+        const resizeObserver = new ResizeObserver(syncViewport);
+        resizeObserver.observe(container);
         container.addEventListener('scroll', syncViewport, { passive: true });
-        window.addEventListener('resize', syncViewport);
         return () => {
+            resizeObserver.disconnect();
             container.removeEventListener('scroll', syncViewport);
-            window.removeEventListener('resize', syncViewport);
         };
     }, []);
 
@@ -699,13 +699,14 @@ export function LayersPanel({
 
     return (
         <PanelShell
+            ref={rootRef}
             icon={<Layers3 size={12} />}
             title="图层"
             badge={<PanelBadge>{layerCount}</PanelBadge>}
             onClose={onClose}
+            comparison={comparison}
             data-testid="layers-panel"
         >
-            <div ref={rootRef}>
             {draggingElement && (
                 <div className="mx-2 my-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700">
                     {draggingSelectionIds.length > 1
@@ -714,49 +715,50 @@ export function LayersPanel({
                 </div>
             )}
 
-            <div className="space-y-1 border-b border-slate-100 px-2 py-1.5">
-                <div className="flex items-center gap-1.5 rounded-md border border-slate-200/60 bg-slate-50/60 px-2 py-1.5">
-                    <Search size={13} className="text-slate-400" />
+            <div className="canvas-dock-controls space-y-1">
+                <label className="canvas-settings-input canvas-dock-search flex min-h-8 items-center gap-2 rounded-lg px-2">
+                    <Search size={14} className="text-[var(--canvas-text-secondary)]" aria-hidden="true" />
                     <input
-                        type="text"
+                        type="search"
+                        aria-label="搜索图层"
                         value={layerQuery}
                         onChange={(event) => setLayerQuery(event.target.value)}
                         placeholder="搜索图层"
-                        className="w-full bg-transparent text-[12px] text-slate-700 outline-none placeholder:text-slate-400"
+                        className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--canvas-text-tertiary)]"
                     />
-                </div>
-                <div className="flex flex-wrap gap-0.5">
-                    {([
-                        ['all', '全部'],
-                        ['image', '图片'],
-                        ['frame', '画板'],
-                        ['text', '文本'],
-                        ['shape', '图形'],
-                        ['video', '视频'],
-                        ['other', '其他'],
-                    ] as Array<[LayerFilterType, string]>).map(([id, label]) => (
-                        <button
-                            key={id}
-                            type="button"
-                            onClick={() => setLayerFilterType(id)}
-                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${layerFilterType === id ? 'bg-slate-800 text-white' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`}
-                        >
-                            {label}
-                        </button>
-                    ))}
-                </div>
-                <div className="flex items-center gap-1">
+                </label>
+                <div className="canvas-dock-filter-row">
+                    <select
+                        aria-label="图层类型"
+                        value={layerFilterType}
+                        onChange={(event) => setLayerFilterType(event.target.value as LayerFilterType)}
+                        className="canvas-settings-input min-h-7 rounded-md px-2 text-[12px]"
+                    >
+                        {([
+                            ['all', '全部类型'],
+                            ['image', '图片'],
+                            ['frame', '画板'],
+                            ['text', '文本'],
+                            ['shape', '图形'],
+                            ['video', '视频'],
+                            ['other', '其他'],
+                        ] as const).map(([id, label]) => (
+                            <option key={id} value={id}>{label}</option>
+                        ))}
+                    </select>
                     <button
                         type="button"
+                        aria-pressed={storyboardOnly}
                         onClick={() => setStoryboardOnly((prev) => !prev)}
-                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors ${storyboardOnly ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200' : 'text-slate-400 hover:bg-slate-50 hover:text-slate-600'}`}
+                        className="canvas-dock-control"
                     >
                         仅分镜
                     </button>
                     <button
                         type="button"
+                        aria-pressed={layerSortMode === 'storyboard-shot'}
                         onClick={() => setLayerSortMode((prev) => prev === 'canvas' ? 'storyboard-shot' : 'canvas')}
-                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors ${layerSortMode === 'storyboard-shot' ? 'bg-sky-50 text-sky-700 ring-1 ring-sky-200' : 'text-slate-400 hover:bg-slate-50 hover:text-slate-600'}`}
+                        className="canvas-dock-control"
                     >
                         {layerSortMode === 'storyboard-shot' ? '镜头号排序' : '画布顺序'}
                     </button>
@@ -786,13 +788,12 @@ export function LayersPanel({
             />
 
             {(selectedIds.length > 1 || historySummary) && (
-                <div className="border-t border-slate-100 bg-slate-50/90 px-3 py-2.5 space-y-2.5">
+                <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto border-t border-[var(--divider)] px-3 py-1.5">
                     {historySummary && (
-                        <div className="rounded-md bg-white px-3 py-2.5 ring-1 ring-slate-100" data-testid="layers-history-summary">
-                            <div className="flex items-center justify-between">
-                                <span className="text-[12px] font-semibold text-slate-700">历史摘要</span>
-                                <span className="text-[11px] font-medium text-slate-500">{historySummary.patchCount} 步</span>
-                            </div>
+                        <details data-testid="layers-history-summary">
+                            <summary className="cursor-pointer py-1 text-[12px] text-[var(--canvas-text-secondary)]">
+                                历史摘要 <span className="float-right tabular-nums">{historySummary.patchCount} 步</span>
+                            </summary>
                             <div className="mt-1 truncate text-[12px] font-medium text-slate-800">{historySummary.lastAction}</div>
                             <div className="mt-1.5 flex items-center gap-2 text-[11px]">
                                 <span className={`font-medium ${historySummary.canUndo ? 'text-violet-600' : 'text-slate-400'}`}>{historySummary.canUndo ? '可撤销' : '起点'}</span>
@@ -816,7 +817,7 @@ export function LayersPanel({
                                     ))}
                                 </div>
                             )}
-                        </div>
+                        </details>
                     )}
 
                     {selectedIds.length > 1 && (
@@ -884,7 +885,6 @@ export function LayersPanel({
                     )}
                 </div>
             )}
-        </div>
         </PanelShell>
     );
 }

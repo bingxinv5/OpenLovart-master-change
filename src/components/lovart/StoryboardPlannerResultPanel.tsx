@@ -18,16 +18,18 @@ function getStoryboardGridColumns(shotCount: number) {
 }
 
 interface StoryboardPlannerResultPanelProps {
+    sectionRef?: React.Ref<HTMLElement>;
     result: StoryboardPlanResponse;
     generationState: FinalGenerationState;
     combinedPrompt: string;
     copyFeedback: boolean;
     onCombinedPromptChange: (value: string) => void;
     onCopyPrompt: () => void;
-    onImportStoryboardBoardToCanvas: () => void;
+    onImportStoryboardBoardToCanvas?: () => void;
 }
 
 export function StoryboardPlannerResultPanel({
+    sectionRef,
     result,
     generationState,
     combinedPrompt,
@@ -37,13 +39,13 @@ export function StoryboardPlannerResultPanel({
     onImportStoryboardBoardToCanvas,
 }: StoryboardPlannerResultPanelProps) {
     return (
-        <section className="rounded-md border border-slate-200 p-3">
-            <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-slate-800">
-                    <CheckCircle2 size={14} className="text-emerald-500" />
-                    <span>{result.title}</span>
+        <section ref={sectionRef} className="rounded-md border border-slate-200 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-slate-800">
+                    <CheckCircle2 size={14} className="shrink-0 text-emerald-500" />
+                    <span className="truncate" title={result.title}>{result.title}</span>
                 </div>
-                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{result.shots.length} 格 · {getStoryboardGridColumns(result.shotCount)}×{Math.ceil(result.shotCount / getStoryboardGridColumns(result.shotCount))}</span>
+                <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{result.shots.length} 格 · {getStoryboardGridColumns(result.shotCount)}×{Math.ceil(result.shotCount / getStoryboardGridColumns(result.shotCount))}</span>
             </div>
 
             {(generationState.imageUrl || generationState.status === 'rendering') && (
@@ -61,7 +63,7 @@ export function StoryboardPlannerResultPanel({
                 </div>
             )}
 
-            {generationState.imageUrl && (
+            {generationState.imageUrl && onImportStoryboardBoardToCanvas && (
                 <div className="mt-2 flex justify-end">
                     <button type="button" onClick={onImportStoryboardBoardToCanvas} className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50">
                         <Clapperboard size={13} />
@@ -79,7 +81,7 @@ export function StoryboardPlannerResultPanel({
                         </button>
                     </div>
                 </div>
-                <textarea value={combinedPrompt} onChange={(event) => onCombinedPromptChange(event.target.value)} placeholder="生成提示词后，系统会自动汇总到这里，你也可以手动修改。" className="h-32 w-full resize-none rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] leading-[18px] text-slate-700 outline-none placeholder:text-slate-400 focus:border-sky-300 focus:ring-1 focus:ring-sky-100 transition-all" />
+                <textarea aria-label="总提示词" value={combinedPrompt} onChange={(event) => onCombinedPromptChange(event.target.value)} placeholder="生成提示词后，系统会自动汇总到这里，你也可以手动修改。" className="h-32 w-full resize-none rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] leading-[18px] text-slate-700 outline-none placeholder:text-slate-400 focus:border-sky-300 focus:ring-1 focus:ring-sky-100 transition-all" />
             </div>
 
             <div className="mt-2 flex flex-wrap gap-1">

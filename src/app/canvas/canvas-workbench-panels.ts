@@ -1,19 +1,59 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import type { CanvasElement } from '@/components/lovart/canvas-types';
 import { loadCanvasSelectedModel, saveCanvasSelectedModel } from './canvas-selected-model-storage';
 
 interface UseCanvasWorkbenchPanelsOptions {
     elements: CanvasElement[];
+    storyboardDockMode: 'anchored' | 'docked' | 'collapsed' | null;
+    onCloseStoryboardDock: () => void;
+}
+
+export type SideDockPanelId = 'layers' | 'history' | 'media' | 'references';
+
+export interface CanvasSideDockLayout {
+    primary: SideDockPanelId | null;
+    companion: SideDockPanelId | null;
+    pinned: SideDockPanelId | null;
+    opened: SideDockPanelId[];
+    canCompare: boolean;
+    gap: number;
+    width: number;
+    right: number;
+}
+
+type SideDockSelection = Pick<CanvasSideDockLayout, 'primary' | 'pinned' | 'opened'>;
+
+const DOCK_WIDTH = 352;
+const DOCK_GAP = 12;
+const DOCK_INSET = 16;
+const MIN_CANVAS_WIDTH = 240;
+
+function subscribeViewportWidth(listener: () => void) {
+    window.addEventListener('resize', listener);
+    return () => window.removeEventListener('resize', listener);
+}
+
+function getViewportWidth() {
+    return window.innerWidth;
+}
+
+function closeDockPanel(selection: SideDockSelection, panel: SideDockPanelId, canCompare: boolean): SideDockSelection {
+    if (selection.primary === panel) {
+        const companion = canCompare && selection.pinned !== panel ? selection.pinned : null;
+        return { ...selection, primary: companion, pinned: companion };
+    }
+    return selection.pinned === panel ? { ...selection, pinned: null } : selection;
 }
 
 export function useCanvasWorkbenchPanels({
     elements,
+    storyboardDockMode,
+    onCloseStoryboardDock,
 }: UseCanvasWorkbenchPanelsOptions) {
     const [showChat, setShowChat] = useState(false);
-    const [showLayers, setShowLayers] = useState(false);
-    const [showHistory, setShowHistory] = useState(false);
-    const [showMedia, setShowMedia] = useState(false);
-    const [showReferences, setShowReferences] = useState(false);
+    const [dockSelection, setDockSelection] = useState<SideDockSelection>({ primary: null, pinned: null, opened: [] });
+    const viewportWidth = useSyncExternalStore(subscribeViewportWidth, getViewportWidth, () => 1024);
+    const isWideViewport = viewportWidth >= 720;
     const [selectedModel, _setSelectedModel] = useState(loadCanvasSelectedModel);
     const setSelectedModel = useCallback((model: string) => {
         _setSelectedModel(model);
@@ -23,23 +63,71 @@ export function useCanvasWorkbenchPanels({
     const [chatExpanded, setChatExpanded] = useState(false);
     const [isQueuePanelCollapsed, setIsQueuePanelCollapsed] = useState(false);
 
-    const openChat = useCallback(() => setShowChat(true), []);
+    const openChat = useCallback(() => {
+        if (storyboardDockMode) onCloseStoryboardDock();
+        setShowChat(true);
+    }, [onCloseStoryboardDock, storyboardDockMode]);
     const closeChat = useCallback(() => setShowChat(false), []);
-    const closeHistory = useCallback(() => setShowHistory(false), []);
-    const closeMedia = useCallback(() => setShowMedia(false), []);
-    const closeReferences = useCallback(() => setShowReferences(false), []);
-    const toggleChat = useCallback(() => setShowChat((value) => !value), []);
-    const closeLayers = useCallback(() => setShowLayers(false), []);
-    const toggleHistory = useCallback(() => setShowHistory((value) => !value), []);
-    const toggleMedia = useCallback(() => setShowMedia((value) => !value), []);
-    const toggleReferences = useCallback(() => setShowReferences((value) => !value), []);
-    const toggleLayers = useCallback(() => setShowLayers((value) => !value), []);
+    const toggleChat = useCallback(() => {
+        if (storyboardDockMode) {
+            openChat();
+        } else {
+            setShowChat((value) => !value);
+        }
+    }, [openChat, storyboardDockMode]);
     const toggleChatExpanded = useCallback(() => setChatExpanded((value) => !value), []);
     const toggleQueuePanelCollapsed = useCallback(() => setIsQueuePanelCollapsed((value) => !value), []);
 
-    const sideDockOffset = showChat && chatPanelMode === 'side'
+    const sideChatWidth = showChat && chatPanelMode === 'side'
         ? (chatExpanded ? 720 : 420)
-        : 16;
+        : 0;
+    const dockRight = sideChatWidth || DOCK_INSET;
+    const enoughSpaceBesideChat = viewportWidth >= sideChatWidth + DOCK_WIDTH + MIN_CANVAS_WIDTH;
+    const chatCoversDock = sideChatWidth > 0 && !enoughSpaceBesideChat;
+    const comparisonWidth = DOCK_WIDTH * 2 + DOCK_GAP;
+    const canCompare = viewportWidth >= dockRight + comparisonWidth + MIN_CANVAS_WIDTH;
+    const primary = chatCoversDock || storyboardDockMode ? null : dockSelection.primary;
+    const companion = primary && canCompare && dockSelection.pinned !== primary ? dockSelection.pinned : null;
+    const dockWidth = primary ? Math.max(0, Math.min(companion ? comparisonWidth : DOCK_WIDTH, viewportWidth - dockRight - DOCK_INSET)) : 0;
+    const sideDock: CanvasSideDockLayout = {
+        primary,
+        companion,
+        pinned: dockSelection.pinned,
+        opened: dockSelection.opened,
+        canCompare,
+        gap: DOCK_GAP,
+        width: dockWidth,
+        right: dockRight,
+    };
+    const isVisible = (panel: SideDockPanelId) => primary === panel || companion === panel;
+
+    const toggleDockPanel = useCallback((panel: SideDockPanelId) => {
+        if (storyboardDockMode) onCloseStoryboardDock();
+        if (chatCoversDock) setShowChat(false);
+        setDockSelection((previous) => {
+            if (!storyboardDockMode && !chatCoversDock && (previous.primary === panel || (canCompare && previous.pinned === panel))) {
+                return closeDockPanel(previous, panel, canCompare);
+            }
+            return {
+                ...previous,
+                primary: panel,
+                opened: previous.opened.includes(panel) ? previous.opened : [...previous.opened, panel],
+            };
+        });
+    }, [canCompare, chatCoversDock, onCloseStoryboardDock, storyboardDockMode]);
+    const closeSidePanel = useCallback((panel: SideDockPanelId) => {
+        setDockSelection((previous) => closeDockPanel(previous, panel, canCompare));
+    }, [canCompare]);
+    const toggleSidePanelPin = useCallback((panel: SideDockPanelId) => {
+        setDockSelection((previous) => {
+            if (previous.pinned === panel) return { ...previous, pinned: null };
+            return canCompare ? { ...previous, pinned: panel } : previous;
+        });
+    }, [canCompare]);
+    const toggleLayers = useCallback(() => toggleDockPanel('layers'), [toggleDockPanel]);
+    const toggleHistory = useCallback(() => toggleDockPanel('history'), [toggleDockPanel]);
+    const toggleMedia = useCallback(() => toggleDockPanel('media'), [toggleDockPanel]);
+    const toggleReferences = useCallback(() => toggleDockPanel('references'), [toggleDockPanel]);
 
     const marks = useMemo(() =>
         elements.filter((element) => element.type === 'mark').map((element) => {
@@ -73,22 +161,24 @@ export function useCanvasWorkbenchPanels({
         chatExpanded,
         chatPanelMode,
         closeChat,
-        closeHistory,
-        closeLayers,
-        closeMedia,
-        closeReferences,
+        closeSidePanel,
+        isChatMounted: showChat,
         isQueuePanelCollapsed,
+        isWideViewport,
         marks,
         openChat,
         selectedModel,
         setChatPanelMode,
         setSelectedModel,
-        showChat,
-        showHistory,
-        showLayers,
-        showMedia,
-        showReferences,
-        sideDockOffset,
+        showChat: showChat && !storyboardDockMode,
+        showHistory: isVisible('history'),
+        showLayers: isVisible('layers'),
+        showMedia: isVisible('media'),
+        showReferences: isVisible('references'),
+        sideDock,
+        rightWorkbenchOffset: storyboardDockMode
+            ? (storyboardDockMode === 'docked' && isWideViewport ? 420 + DOCK_INSET : 0)
+            : (primary ? dockRight + dockWidth : sideChatWidth),
         toggleChat,
         toggleChatExpanded,
         toggleHistory,
@@ -96,5 +186,6 @@ export function useCanvasWorkbenchPanels({
         toggleLayers,
         toggleQueuePanelCollapsed,
         toggleReferences,
+        toggleSidePanelPin,
     };
 }

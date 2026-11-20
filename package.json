@@ -10,6 +10,7 @@
     "check:canvas-boundaries": "node scripts/check_canvas_boundaries.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:local-image": "node --test local-image-service/scheduler.test.mjs",
     "test:watch": "vitest",
     "graphify:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/graphify_local_build.ps1 -Root .",
     "qa:canvas:all": "node scripts/canvas_qa.mjs",

@@ -112,19 +112,6 @@ function getDatabaseErrorMessage(error: DatabaseError, label: string): string {
   return error.message || error.code || `Database operation failed: ${label}`;
 }
 
-async function runDatabaseOperation<T>(
-  label: string,
-  operation: Promise<DatabaseResponse<T>>,
-): Promise<T> {
-  const result = await operation;
-  if (result.error) {
-    const message = getDatabaseErrorMessage(result.error, label);
-    console.error(`DB error [${label}]:`, message, result.error);
-    throw new Error(message);
-  }
-  return result.data;
-}
-
 export async function saveExistingCanvasProject<TElement extends { id: string }>(params: {
   database: LocalDbClient;
   projectId: string;
@@ -159,27 +146,7 @@ export async function saveExistingCanvasProject<TElement extends { id: string }>
     updatePayload.canvas_chunk_stats = chunkStats;
   }
 
-  await runDatabaseOperation(
-    'update-project',
-    database
-      .from('projects')
-      .update(updatePayload)
-      .eq('id', projectId),
-  );
-
-  if (removedIds.length > 0) {
-    await elementStore.deleteByKeys(projectId, removedIds);
-  }
-
-  const changedElements = [...addedElements, ...modifiedElements];
-  if (changedElements.length > 0) {
-    await elementStore.put(
-      changedElements.map((element) => ({
-        project_id: projectId,
-        element_data: element,
-      })),
-    );
-  }
+  await database.saveCanvas('update', projectId, updatePayload, [...addedElements, ...modifiedElements], removedIds);
 }
 
 export async function createCanvasProject<TElement extends { id: string }>(params: {
@@ -194,27 +161,14 @@ export async function createCanvasProject<TElement extends { id: string }>(param
 }) {
   const { database, projectId, title, thumbnail, elementCount, elements, chunkManifest, chunkStats } = params;
 
-  await runDatabaseOperation(
-    'create-project',
-    database.from('projects').insert({
-      id: projectId,
-      title,
-      thumbnail: thumbnail ?? null,
-      element_count: elementCount ?? elements.length,
-      project_stats_updated_at: new Date().toISOString(),
-      canvas_chunk_manifest: chunkManifest ?? [],
-      canvas_chunk_stats: chunkStats,
-    }),
-  );
-
-  if (elements.length > 0) {
-    await elementStore.put(
-      elements.map((element) => ({
-        project_id: projectId,
-        element_data: element,
-      })),
-    );
-  }
+  await database.saveCanvas('create', projectId, {
+    title,
+    thumbnail: thumbnail ?? null,
+    element_count: elementCount ?? elements.length,
+    project_stats_updated_at: new Date().toISOString(),
+    canvas_chunk_manifest: chunkManifest ?? [],
+    canvas_chunk_stats: chunkStats,
+  }, elements);
 }
 
 export async function duplicateCanvasProject(params: {
@@ -225,33 +179,7 @@ export async function duplicateCanvasProject(params: {
   thumbnail?: string | null;
 }) {
   const { database, sourceProjectId, newProjectId, newTitle, thumbnail } = params;
-  const now = new Date().toISOString();
-  const sourceProject = await loadCanvasProjectHeader(database, sourceProjectId);
-  const elementCount = sourceProject?.element_count ?? await elementStore.countByProject(sourceProjectId);
-
-  await runDatabaseOperation(
-    'duplicate-project-create',
-    database.from('projects').insert({
-      id: newProjectId,
-      title: newTitle,
-      thumbnail: thumbnail ?? sourceProject?.thumbnail ?? null,
-      created_at: now,
-      updated_at: now,
-      element_count: elementCount,
-      project_stats_updated_at: now,
-      thumbnail_scan_completed_at: thumbnail ?? sourceProject?.thumbnail ? now : undefined,
-      canvas_chunk_manifest: sourceProject?.canvas_chunk_manifest ?? [],
-      canvas_chunk_stats: sourceProject?.canvas_chunk_stats,
-    }),
-  );
-
-  await elementStore.cursorByProject(sourceProjectId, 180, async (rows) => {
-    const duplicatedRows = rows.map((row) => ({
-      ...row,
-      project_id: newProjectId,
-    }));
-    await elementStore.put(duplicatedRows);
-  });
+  await database.duplicateCanvas(sourceProjectId, newProjectId, newTitle, thumbnail);
 }
 
 export async function deleteCanvasProjects(params: {
@@ -262,11 +190,7 @@ export async function deleteCanvasProjects(params: {
   const uniqueProjectIds = Array.from(new Set(projectIds.filter(Boolean)));
 
   for (const projectId of uniqueProjectIds) {
-    await elementStore.deleteByProject(projectId);
-    await runDatabaseOperation(
-      'delete-project',
-      database.from('projects').delete().eq('id', projectId),
-    );
+    await database.deleteCanvas(projectId);
     clearProjectMediaHistory(projectId);
     clearProjectReferenceLibrary(projectId);
     clearViewportState(projectId);
@@ -281,32 +205,7 @@ export async function deleteCanvasProjects(params: {
   ]);
 }
 
-export async function loadCanvasProjectBundle<TElement>(
-  database: LocalDbClient,
-  projectId: string,
-): Promise<{
-  project: CanvasProjectRow | null;
-  canvasRows: Array<CanvasElementRow<TElement>>;
-}> {
-  const projectResult = await (
-    database
-      .from('projects')
-      .select('*')
-      .eq('id', projectId)
-      .single() as Promise<DatabaseResponse<CanvasProjectRow | null>>
-  );
-
-  if (projectResult.error) {
-    if (projectResult.error.code === 'PGRST116') {
-      return {
-        project: null,
-        canvasRows: [],
-      };
-    }
-
-    throw new Error(getDatabaseErrorMessage(projectResult.error, 'load-project'));
-  }
-
+export async function loadCanvasProjectRows<TElement>(projectId: string): Promise<Array<CanvasElementRow<TElement>>> {
   const canvasRows: Array<CanvasElementRow<TElement>> = [];
   const totalElements = await elementStore.countByProject(projectId);
   if (totalElements >= LARGE_PROJECT_CURSOR_THRESHOLD) {
@@ -317,10 +216,7 @@ export async function loadCanvasProjectBundle<TElement>(
     canvasRows.push(...await elementStore.getAllByProject(projectId) as Array<CanvasElementRow<TElement>>);
   }
 
-  return {
-    project: projectResult.data,
-    canvasRows,
-  };
+  return canvasRows;
 }
 
 export async function loadCanvasProjectHeader(
@@ -355,7 +251,7 @@ export function getChunkLoadOrder(manifest: CanvasChunkManifestEntry[]): CanvasC
   ];
 }
 
-export async function loadCanvasProjectRowsByManifest<TElement>(
+export async function loadCanvasProjectRowsByManifest<TElement extends { id: string }>(
   projectId: string,
   manifest: CanvasChunkManifestEntry[],
   onChunkLoaded?: (detail: {
@@ -374,7 +270,7 @@ export async function loadCanvasProjectRowsByManifest<TElement>(
 
   for (const chunk of orderedManifest) {
     const chunkRows = await elementStore.getByKeys(projectId, chunk.elementIds) as Array<CanvasElementRow<TElement>>;
-    rows.push(...chunkRows);
+    for (const row of chunkRows) rows.push(row);
     loadedChunkCount += 1;
     loadedElementCount += chunkRows.length;
     onChunkLoaded?.({
@@ -386,6 +282,12 @@ export async function loadCanvasProjectRowsByManifest<TElement>(
     });
   }
 
+  // Older saves wrote the manifest and elements in separate transactions.
+  // Recover rows omitted by an interrupted save from the project index.
+  const distinctLoadedIds = new Set(rows.map(row => row.element_data.id));
+  if (distinctLoadedIds.size !== await elementStore.countByProject(projectId)) {
+    return loadCanvasProjectRows<TElement>(projectId);
+  }
   return rows;
 }
 

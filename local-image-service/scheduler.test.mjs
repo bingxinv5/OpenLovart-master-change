@@ -61,6 +61,26 @@ test('serializes jobs and keeps only one model process resident', async () => {
   assert.equal(scheduler.state().activeModel, null);
 });
 
+test('stops a model that is still starting during shutdown', async () => {
+  let finishStartup;
+  const events = [];
+  const adapter = {
+    start: () => new Promise(resolve => { finishStartup = resolve; }),
+    stop: async () => { events.push('stop'); },
+    generate: async () => { events.push('generate'); },
+  };
+  const scheduler = new LocalImageScheduler({ adapters: { fake: adapter }, runtimeConfigs: { a: { adapter: 'fake' } } });
+  const active = scheduler.enqueue({ model: 'a' });
+  const queued = scheduler.enqueue({ model: 'a' });
+  const stopped = scheduler.shutdown();
+  finishStartup({});
+  await stopped;
+  assert.deepEqual(events, ['stop']);
+  assert.equal(scheduler.get(active.id).status, 'failed');
+  assert.equal(scheduler.get(queued.id).status, 'failed');
+  assert.equal(scheduler.state().activeModel, null);
+});
+
 test('fails a missing model configuration and continues the queue', async () => {
   const scheduler = new LocalImageScheduler({
     adapters: { fake: {

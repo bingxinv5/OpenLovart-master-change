@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import {
     calculatePanInertiaVelocity,
     stepPanInertia,
@@ -17,6 +17,8 @@ import {
     type CanvasZoomViewport,
 } from './canvas-zoom-session';
 import { LOW_ZOOM_OVERVIEW_ENTER_SCALE, LOW_ZOOM_OVERVIEW_EXIT_SCALE } from './CanvasLowZoomOverviewLayer';
+import type { CanvasDetailWindow } from './use-canvas-zoom-detail-restore';
+import type { CanvasElement } from './canvas-types';
 
 interface UseCanvasPanControllerParams {
     pan: CanvasPanPoint;
@@ -27,6 +29,7 @@ interface UseCanvasPanControllerParams {
     outerRef: RefObject<HTMLDivElement | null>;
     visualViewportRef?: RefObject<CanvasZoomViewport>;
     interactionActiveRef: RefObject<boolean>;
+    visibleElementsRef: RefObject<CanvasElement[]>;
     preferZoomOverview?: boolean;
     zoomOverviewElementCount?: number;
     onInertiaActiveChange?: (active: boolean) => void;
@@ -43,6 +46,7 @@ export function useCanvasPanController({
     outerRef,
     visualViewportRef,
     interactionActiveRef,
+    visibleElementsRef,
     preferZoomOverview = false,
     zoomOverviewElementCount = 0,
     onInertiaActiveChange,
@@ -55,9 +59,12 @@ export function useCanvasPanController({
     const visualScaleRef = useRef(scale);
     const committedPanRef = useRef(pan);
     const committedScaleRef = useRef(scale);
+    const [panWindow, setPanWindow] = useState<CanvasPanPoint | null>(null);
+    const panWindowRef = useRef<CanvasPanPoint | null>(null);
+    const [detailWindow, setDetailWindow] = useState<CanvasDetailWindow | null>(null);
+    const releasePointRef = useRef<CanvasPanPoint | undefined>(undefined);
     const receivedPanRef = useRef(pan);
     const receivedScaleRef = useRef(scale);
-    const renderAnchorPanRef = useRef(pan);
     const onPanChangeRef = useRef(onPanChange);
     const onScaleChangeRef = useRef(onScaleChange);
     const onInertiaActiveChangeRef = useRef(onInertiaActiveChange);
@@ -71,6 +78,7 @@ export function useCanvasPanController({
     const runZoomFrameRef = useRef<FrameRequestCallback>(() => undefined);
     const zoomActiveRef = useRef(false);
     const zoomOverviewActiveRef = useRef(false);
+    const zoomUsesDetailWindowRef = useRef(false);
     const pendingWheelDeltaRef = useRef(0);
     const pendingWheelScreenRef = useRef<CanvasPanPoint | null>(null);
     const zoomTargetViewportRef = useRef<CanvasZoomViewport | null>(null);
@@ -145,6 +153,15 @@ export function useCanvasPanController({
         else notify();
     }, [contentLayerRef, outerRef]);
 
+    const revealZoomDetail = useCallback(() => {
+        if (!zoomActiveRef.current && !zoomOverviewRestoreTimerRef.current) {
+            setZoomOverviewActive(false, false, false);
+        }
+    }, [setZoomOverviewActive]);
+    const finishDetailRestore = useCallback(() => {
+        if (!zoomActiveRef.current && !zoomOverviewRestoreTimerRef.current) setDetailWindow(null);
+    }, []);
+
     const updateZoomOverviewForScale = useCallback((nextScale: number) => {
         if (preferZoomOverviewRef.current) {
             setZoomOverviewActive(true, false, false);
@@ -162,7 +179,6 @@ export function useCanvasPanController({
         const panChanged = !isSameCanvasPan(committedPanRef.current, nextViewport.pan);
         committedScaleRef.current = nextViewport.scale;
         committedPanRef.current = nextViewport.pan;
-        renderAnchorPanRef.current = nextViewport.pan;
         const notify = () => {
             if (scaleChanged) onScaleChangeRef.current(nextViewport.scale);
             if (panChanged) onPanChangeRef.current(nextViewport.pan);
@@ -193,17 +209,52 @@ export function useCanvasPanController({
         zoomAnchorRef.current = result.anchor;
     }, []);
 
-    const finishZoomSession = useCallback((commit = true) => {
+    const stopZoomMotion = useCallback(() => {
         if (zoomRafRef.current !== null) {
             cancelAnimationFrame(zoomRafRef.current);
             zoomRafRef.current = null;
         }
-        if (!zoomActiveRef.current) {
-            if (commit && zoomOverviewRestoreTimerRef.current) {
-                clearTimeout(zoomOverviewRestoreTimerRef.current);
-                zoomOverviewRestoreTimerRef.current = null;
-                setZoomOverviewActive(false, false, !preferZoomOverviewRef.current);
+        pendingWheelDeltaRef.current = 0;
+        pendingWheelScreenRef.current = null;
+        zoomTargetViewportRef.current = null;
+        zoomAnchorRef.current = null;
+        zoomLastFrameAtRef.current = 0;
+        setZoomActive(false);
+    }, [setZoomActive]);
+
+    const scheduleDetailRestore = useCallback((committed: boolean) => {
+        if (!zoomOverviewActiveRef.current) return;
+        if (zoomOverviewRestoreTimerRef.current) clearTimeout(zoomOverviewRestoreTimerRef.current);
+        zoomOverviewRestoreTimerRef.current = setTimeout(() => {
+            zoomOverviewRestoreTimerRef.current = null;
+            if (committed && zoomUsesDetailWindowRef.current) {
+                setDetailWindow(held => held && { ...held, restoring: true });
+            } else {
+                setDetailWindow(null);
+                setZoomOverviewActive(false, true);
             }
+        }, 48);
+    }, [setZoomOverviewActive]);
+
+    const cancelViewportSession = useCallback(() => {
+        if (!zoomActiveRef.current) {
+            setDetailWindow(current => current?.kind === 'pan' ? null : current);
+            return;
+        }
+        stopZoomMotion();
+        scheduleDetailRestore(false);
+    }, [scheduleDetailRestore, stopZoomMotion]);
+
+    const finishZoomSession = useCallback((commit = true) => {
+        if (!commit) {
+            cancelViewportSession();
+            return;
+        }
+        if (!zoomActiveRef.current) {
+            if (zoomOverviewRestoreTimerRef.current) clearTimeout(zoomOverviewRestoreTimerRef.current);
+            zoomOverviewRestoreTimerRef.current = null;
+            setDetailWindow(current => current?.kind === 'pan' ? current : null);
+            setZoomOverviewActive(false, false, !preferZoomOverviewRef.current);
             return;
         }
 
@@ -212,27 +263,15 @@ export function useCanvasPanController({
             scale: visualScaleRef.current,
             pan: visualPanRef.current,
         };
-        const changed = commit ? commitFormalViewport(finalViewport) : false;
-        if (changed) {
+        if (commitFormalViewport(finalViewport)) {
             zoomCommitCountRef.current += 1;
             const outer = outerRef.current;
             if (outer) outer.dataset.zoomCommitCount = String(zoomCommitCountRef.current);
             startTransition(() => onZoomCommitCountChangeRef.current?.(zoomCommitCountRef.current));
         }
-        pendingWheelDeltaRef.current = 0;
-        pendingWheelScreenRef.current = null;
-        zoomTargetViewportRef.current = null;
-        zoomAnchorRef.current = null;
-        zoomLastFrameAtRef.current = 0;
-        setZoomActive(false);
-        if (zoomOverviewActiveRef.current) {
-            if (zoomOverviewRestoreTimerRef.current) clearTimeout(zoomOverviewRestoreTimerRef.current);
-            zoomOverviewRestoreTimerRef.current = setTimeout(() => {
-                zoomOverviewRestoreTimerRef.current = null;
-                setZoomOverviewActive(false, true, !preferZoomOverviewRef.current);
-            }, 48);
-        }
-    }, [commitFormalViewport, consumePendingWheelInput, outerRef, setZoomActive, setZoomOverviewActive]);
+        stopZoomMotion();
+        scheduleDetailRestore(true);
+    }, [cancelViewportSession, commitFormalViewport, consumePendingWheelInput, outerRef, scheduleDetailRestore, setZoomOverviewActive, stopZoomMotion]);
 
     useLayoutEffect(() => {
         const outer = outerRef.current;
@@ -257,14 +296,13 @@ export function useCanvasPanController({
         receivedPanRef.current = pan;
         const isExternalViewport = committedScaleRef.current !== scale
             || !isSameCanvasPan(committedPanRef.current, pan);
-        if (zoomActiveRef.current && isExternalViewport) finishZoomSession(false);
+        if (isExternalViewport) cancelViewportSession();
         committedScaleRef.current = scale;
         committedPanRef.current = pan;
         if (!interactionActiveRef.current && inertiaRafRef.current === null && panRafRef.current === null) {
-            renderAnchorPanRef.current = pan;
             applyVisualViewport({ scale, pan });
         }
-    }, [applyVisualViewport, finishZoomSession, interactionActiveRef, pan, scale]);
+    }, [applyVisualViewport, cancelViewportSession, interactionActiveRef, pan, scale]);
 
     useEffect(() => {
         onPanChangeRef.current = onPanChange;
@@ -298,10 +336,13 @@ export function useCanvasPanController({
     const commitPanChange = useCallback((nextPan: CanvasPanPoint) => {
         if (zoomActiveRef.current) finishZoomSession(false);
         applyVisualPan(nextPan);
+        if (panWindowRef.current) {
+            panWindowRef.current = null;
+            setPanWindow(null);
+        }
         const previousPan = committedPanRef.current;
         if (isSameCanvasPan(previousPan, nextPan)) return;
         committedPanRef.current = nextPan;
-        renderAnchorPanRef.current = nextPan;
         onPanChangeRef.current(nextPan);
     }, [applyVisualPan, finishZoomSession]);
 
@@ -318,10 +359,14 @@ export function useCanvasPanController({
         commitFormalViewport(nextViewport);
     }, [commitFormalViewport, finishZoomSession]);
 
-    const commitPanAnchor = useCallback((nextPan: CanvasPanPoint) => {
-        if (!shouldRebaseCanvasPan(renderAnchorPanRef.current, nextPan)) return;
-        renderAnchorPanRef.current = nextPan;
-    }, []);
+    const applyPanFrame = useCallback((nextPan: CanvasPanPoint) => {
+        applyVisualPan(nextPan);
+        if (visualScaleRef.current > LOW_ZOOM_OVERVIEW_ENTER_SCALE
+            && shouldRebaseCanvasPan(panWindowRef.current ?? committedPanRef.current, nextPan)) {
+            panWindowRef.current = nextPan;
+            setPanWindow(nextPan);
+        }
+    }, [applyVisualPan]);
 
     const flushPendingPanChange = useCallback(() => {
         if (panRafRef.current !== null) {
@@ -341,10 +386,33 @@ export function useCanvasPanController({
             const queuedPan = pendingPanRef.current;
             pendingPanRef.current = null;
             if (!queuedPan) return;
-            applyVisualPan(queuedPan);
-            commitPanAnchor(queuedPan);
+            applyPanFrame(queuedPan);
         });
-    }, [applyVisualPan, commitPanAnchor]);
+    }, [applyPanFrame]);
+
+    const beginPanDetail = useCallback(() => {
+        if (zoomOverviewRestoreTimerRef.current) {
+            clearTimeout(zoomOverviewRestoreTimerRef.current);
+            zoomOverviewRestoreTimerRef.current = null;
+        }
+        setZoomOverviewActive(false, false, !preferZoomOverviewRef.current);
+        releasePointRef.current = undefined;
+        if (!preferZoomOverviewRef.current || visualScaleRef.current > LOW_ZOOM_OVERVIEW_ENTER_SCALE) {
+            setDetailWindow(null);
+            return;
+        }
+        setDetailWindow({
+            kind: 'pan', restoring: false,
+            viewport: { scale: visualScaleRef.current, pan: visualPanRef.current },
+            retainedIds: new Set(visibleElementsRef.current.map(el => el.id)),
+        });
+    }, [setZoomOverviewActive, visibleElementsRef]);
+
+    const restorePanDetail = useCallback(() => {
+        const releasePoint = releasePointRef.current;
+        setDetailWindow(current => current?.kind === 'pan' && !current.restoring
+            ? { ...current, restoring: true, releasePoint } : current);
+    }, []);
 
     const cancelInertia = useCallback(() => {
         const hadInertia = inertiaRafRef.current !== null;
@@ -363,10 +431,11 @@ export function useCanvasPanController({
         }
         if (hadInertia) {
             commitPanChange(visualPanRef.current);
+            restorePanDetail();
             onInertiaActiveChangeRef.current?.(false);
         }
         panVelocityPointsRef.current = [];
-    }, [applyVisualPan, commitPanChange]);
+    }, [applyVisualPan, commitPanChange, restorePanDetail]);
 
     const recordPanVelocityPoint = useCallback((point: CanvasPointWithTime) => {
         const points = panVelocityPointsRef.current;
@@ -374,8 +443,10 @@ export function useCanvasPanController({
         panVelocityPointsRef.current = trimPanVelocityPoints(points, 6);
     }, []);
 
-    const startInertiaFromVelocityPoints = useCallback(() => {
+    const startInertiaFromVelocityPoints = useCallback((releasePoint?: CanvasPanPoint) => {
+        releasePointRef.current = releasePoint;
         if (panVelocityPointsRef.current.length < 2) {
+            restorePanDetail();
             return;
         }
 
@@ -390,18 +461,18 @@ export function useCanvasPanController({
                 if (!next.shouldContinue) {
                     inertiaRafRef.current = null;
                     commitPanChange(currentPan);
+                    restorePanDetail();
                     onInertiaActiveChangeRef.current?.(false);
                     return;
                 }
                 currentPan = next.pan;
-                applyVisualPan(currentPan);
-                commitPanAnchor(currentPan);
+                applyPanFrame(currentPan);
                 inertiaRafRef.current = requestAnimationFrame(step);
             };
             inertiaRafRef.current = requestAnimationFrame(step);
-        }
+        } else restorePanDetail();
         panVelocityPointsRef.current = [];
-    }, [applyVisualPan, commitPanAnchor, commitPanChange]);
+    }, [applyPanFrame, commitPanChange, restorePanDetail]);
 
     const runZoomFrame = useCallback((now: number) => {
         zoomRafRef.current = null;
@@ -464,7 +535,15 @@ export function useCanvasPanController({
                 pan: visualPanRef.current,
             };
             setZoomActive(true);
-            if (preferZoomOverviewRef.current) setZoomOverviewActive(true, false, false);
+            zoomUsesDetailWindowRef.current = preferZoomOverviewRef.current;
+            if (preferZoomOverviewRef.current) {
+                const viewport = { scale: committedScaleRef.current, pan: committedPanRef.current };
+                const mounted = visibleElementsRef.current;
+                setDetailWindow(held => held?.kind === 'zoom' && !held.restoring ? held : {
+                    kind: 'zoom', viewport, retainedIds: new Set(mounted.map(el => el.id)), restoring: false,
+                });
+                setZoomOverviewActive(true, false, false);
+            }
         }
         pendingWheelDeltaRef.current = mergeCanvasWheelDeltas(
             pendingWheelDeltaRef.current,
@@ -476,12 +555,18 @@ export function useCanvasPanController({
             zoomLastFrameAtRef.current = 0;
             zoomRafRef.current = requestAnimationFrame(runZoomFrame);
         }
-    }, [runZoomFrame, setZoomActive, setZoomOverviewActive]);
+    }, [runZoomFrame, setZoomActive, setZoomOverviewActive, visibleElementsRef]);
 
     const getVisualPan = useCallback(() => visualPanRef.current, []);
     const getVisualScale = useCallback(() => visualScaleRef.current, []);
 
     return {
+        detailPan: detailWindow && !detailWindow.restoring ? detailWindow.viewport.pan : panWindow ?? pan,
+        detailScale: detailWindow && !detailWindow.restoring ? detailWindow.viewport.scale : scale,
+        detailWindow,
+        revealZoomDetail,
+        finishDetailRestore,
+        beginPanDetail,
         cancelInertia,
         commitPanChange,
         commitScaleChange,

@@ -107,6 +107,15 @@ describe('DirtyTracker', () => {
     expect(tracker.isDirty).toBe(true);
   });
 
+  it.each(['existing', 'added'])('preserves a second edit to an %s element during a save', kind => {
+    if (kind === 'added') tracker.markAdded('x');
+    else tracker.markModified('a');
+    const revision = tracker.revision;
+    tracker.markModified(kind === 'added' ? 'x' : 'a');
+    expect(tracker.markSavedIfUnchanged(revision, ['a', 'b', 'c', 'x'])).toBe(false);
+    expect(tracker.isDirty).toBe(true);
+  });
+
   it('diffAndMark detects added, modified, and removed', () => {
     // 'a' → same ref won't work because we create new objects in both arrays
     // Let me use the same ref for 'a'

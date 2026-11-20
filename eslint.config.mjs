@@ -25,6 +25,15 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    ".runtime/**",
+    ".venv/**",
+    ".cdn-cache/**",
+    ".playwright-cli/**",
+    "artifacts/**",
+    "output/playwright/**",
+    "graphify-out/**",
+    "upscayl-api/outputs/**",
+    "upscayl-api/uploads/**",
   ]),
 ]);
 

@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     include: ['src/**/*.test.ts'],
     environment: 'node',
+    globalSetup: ['./scripts/vitest-runtime.mjs'],
   },
   resolve: {
     alias: {

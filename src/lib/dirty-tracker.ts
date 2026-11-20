@@ -1,13 +1,7 @@
 /**
  * DirtyTracker — 增量保存变更追踪器
  *
- * 核心思想：
- * - 当前的 saveProject() 每次删除 ALL canvas_elements 然后重新 INSERT ALL
- * - 当有 10000 个元素时，每次保存要执行 10001 条 SQL（1 delete + 10000 insert）
- * - DirtyTracker 记录自上次保存以来哪些元素被新增/修改/删除
- * - 保存时只 upsert 脏元素 + delete 已删除元素
- *
- * 典型场景：用户移动了 1 个元素 → 只 upsert 1 行（而不是重写 10000 行）
+ * 保存时按 ID 写入有改动的元素。修订号区分同一元素在异步保存期间的多次编辑。
  */
 
 export interface DirtyTrackerStats {
@@ -51,13 +45,9 @@ export class DirtyTracker implements IDirtyTracker {
    * 标记元素为已修改
    */
   markModified(elementId: string): void {
-    // 如果是本轮新增的,不需要再标记为modified
-    if (this.addedIds.has(elementId)) return;
-    // 如果在已删除列表中,不应该被修改(忽略)
     if (this.removedIds.has(elementId)) return;
-    if (this.modifiedIds.has(elementId)) return;
-    this.modifiedIds.add(elementId);
     this.changeRevision += 1;
+    if (!this.addedIds.has(elementId)) this.modifiedIds.add(elementId);
   }
 
   /**

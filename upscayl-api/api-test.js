@@ -1,63 +1,34 @@
-/**
- * Upscayl API 简单测试脚本
- * 测试 Base64 图像放大功能
- */
-
-// 创建一个简单的 1x1 红色 PNG 图片的 Base64
-// 这是一个最小的有效 PNG 图片
+// Run against a local Upscayl instance with its native binary and models installed.
+const assert = require('node:assert/strict');
+const baseUrl = (process.env.UPSCAYL_API_BASE_URL || 'http://127.0.0.1:3001').replace(/\/+$/, '');
 const minimalPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 
-async function testAPI() {
-  console.log('🧪 开始测试 Upscayl API...\n');
-  
-  // 1. 测试健康检查
-  console.log('1️⃣ 测试健康检查 /api/health');
-  try {
-    const healthRes = await fetch('http://localhost:3001/api/health');
-    const health = await healthRes.json();
-    console.log('   ✅ 健康检查通过:', JSON.stringify(health, null, 2));
-  } catch (e) {
-    console.log('   ❌ 健康检查失败:', e.message);
-    return;
-  }
-  
-  // 2. 测试获取模型列表
-  console.log('\n2️⃣ 测试获取模型列表 /api/models');
-  try {
-    const modelsRes = await fetch('http://localhost:3001/api/models');
-    const models = await modelsRes.json();
-    console.log('   ✅ 获取模型成功:', models.data.map(m => m.id).join(', '));
-  } catch (e) {
-    console.log('   ❌ 获取模型失败:', e.message);
-  }
-  
-  // 3. 测试 Base64 图像放大
-  console.log('\n3️⃣ 测试 Base64 图像放大 /api/upscale/base64');
-  console.log('   ⏳ 正在放大 1x1 测试图片...');
-  try {
-    const upscaleRes = await fetch('http://localhost:3001/api/upscale/base64', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        image: minimalPngBase64,
-        model: 'upscayl-lite-4x',
-        scale: 4,
-        format: 'png'
-      })
-    });
-    const result = await upscaleRes.json();
-    if (result.status === 'success') {
-      console.log('   ✅ 图像放大成功!');
-      console.log('   📊 输出图片大小:', result.data.size, 'bytes');
-      console.log('   🖼️ Base64 预览 (前100字符):', result.data.image.substring(0, 100) + '...');
-    } else {
-      console.log('   ❌ 图像放大失败:', result.error);
-    }
-  } catch (e) {
-    console.log('   ❌ 图像放大请求失败:', e.message);
-  }
-  
-  console.log('\n✨ 测试完成!');
+async function requestJson(endpoint, init) {
+  const response = await fetch(baseUrl + endpoint, init);
+  const data = await response.json();
+  assert.ok(response.ok, data.error || `HTTP ${response.status}`);
+  return data;
 }
 
-testAPI();
+async function testApi() {
+  assert.equal((await requestJson('/api/health')).status, 'ok');
+  const models = await requestJson('/api/models');
+  assert.ok(models.data.some(model => model.id === 'upscayl-lite-4x'));
+  const result = await requestJson('/api/upscale/base64', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image: minimalPngBase64, model: 'upscayl-lite-4x', scale: 4, format: 'png' }),
+  });
+  assert.equal(result.status, 'success');
+  assert.ok(result.data.image.startsWith('data:image/png;base64,'));
+  const image = Buffer.from(result.data.image.split(',')[1], 'base64');
+  assert.equal(image.length, result.data.size);
+  assert.equal(image.readUInt32BE(16), 4);
+  assert.equal(image.readUInt32BE(20), 4);
+  console.log('Passed health, model listing and native 4x PNG upscale.');
+}
+
+testApi().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

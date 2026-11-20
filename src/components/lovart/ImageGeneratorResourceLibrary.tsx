@@ -1,18 +1,17 @@
-import { Check, FolderOpen, History, LibraryBig, Pencil, RotateCcw, Star, Trash2 } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, FolderOpen, Pencil, Star, Trash2, X } from 'lucide-react';
 import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
 import { WorkbenchImage } from './WorkbenchImage';
-import type {
-    FavoriteReferenceImageItem,
-    ImageGenerationHistoryItem,
-    RecentReferenceImageItem,
-} from './image-generation-history';
+import type { FavoriteReferenceImageItem, ImageGenerationHistoryItem, RecentReferenceImageItem } from './image-generation-history';
 
-export type ImageResourceLibraryTab = 'project' | 'favorite' | 'history' | 'library';
+type LibraryTab = 'project' | 'favorite' | 'library' | 'history';
+type PanelRef = RefObject<HTMLDivElement | null>;
 
 interface ImageGeneratorResourceLibraryProps {
     isOpen: boolean;
-    resourceLibraryCount: number;
-    activeTab: ImageResourceLibraryTab;
+    generatorRef: PanelRef;
+    panelRef: PanelRef;
     projectReferenceImages: ProjectReferenceImageItem[];
     favoriteReferences: FavoriteReferenceImageItem[];
     recentHistory: ImageGenerationHistoryItem[];
@@ -23,7 +22,6 @@ interface ImageGeneratorResourceLibraryProps {
     favoriteLabelDraft: string;
     isGenerating: boolean;
     onToggle: () => void;
-    onTabChange: (tab: ImageResourceLibraryTab) => void;
     onFavoriteLabelDraftChange: (value: string) => void;
     onApplyProjectReference: (item: ProjectReferenceImageItem) => void;
     onApplyFavoriteReference: (item: FavoriteReferenceImageItem) => void;
@@ -37,14 +35,161 @@ interface ImageGeneratorResourceLibraryProps {
     formatHistoryTime: (timestamp: number) => string;
 }
 
-function hasSelectedReference(referenceImages: Array<File | string>, image: string) {
-    return referenceImages.some((existing) => typeof existing === 'string' && existing === image);
+const PANEL_WIDTH = 384;
+const PANEL_MAX_HEIGHT = 368;
+const EDGE = 12;
+const GAP = 12;
+const CORNER_CLEARANCE = 52;
+const MIN_PANEL_HEIGHT = 88;
+const MIN_BELOW_HEIGHT = 100;
+
+function useResourceLibraryPosition(isOpen: boolean, generatorRef: PanelRef, panelRef: PanelRef) {
+    useLayoutEffect(() => {
+        const generator = generatorRef.current;
+        const panel = panelRef.current;
+        if (!isOpen || !generator || !panel) return;
+
+        const shell = generator.closest('.canvas-page-shell');
+        const header = shell?.querySelector('.canvas-header');
+        const dock = shell?.querySelector('[data-testid="canvas-side-dock"]');
+        let frame: number | null = null;
+
+        const position = () => {
+            const anchor = generator.getBoundingClientRect();
+            const viewport = shell?.getBoundingClientRect();
+            const left = Math.max(0, viewport?.left ?? 0) + ((viewport?.width ?? window.innerWidth) >= 768 ? 76 : EDGE);
+            const viewportRight = Math.min(window.innerWidth, viewport?.right ?? window.innerWidth);
+            const rightEdge = viewportRight - EDGE;
+            const top = Math.max(EDGE, (header?.getBoundingClientRect().bottom ?? 0) + EDGE);
+            const width = Math.min(PANEL_WIDTH, rightEdge - left);
+            const dockBounds = dock?.getBoundingClientRect();
+            const right = dockBounds && dockBounds.width > 0 && dockBounds.left - GAP - left >= width
+                ? Math.min(rightEdge, dockBounds.left - GAP)
+                : rightEdge;
+
+            const rightOfGenerator = Math.max(left, anchor.right + GAP);
+            const leftOfGenerator = Math.min(anchor.left - GAP, right) - width;
+            const fitsRight = rightOfGenerator + width <= right;
+            const fitsLeft = leftOfGenerator >= left;
+            const x = fitsRight ? rightOfGenerator : fitsLeft ? leftOfGenerator
+                : Math.max(left, Math.min(anchor.right - width, right - width));
+            const bottomMargin = x + width > viewportRight - CORNER_CLEARANCE ? CORNER_CLEARANCE : EDGE;
+            const bottom = Math.min(window.innerHeight, viewport?.bottom ?? window.innerHeight) - bottomMargin;
+            const sideTop = Math.max(top, Math.min(anchor.top, bottom - PANEL_MAX_HEIGHT));
+            let y = sideTop;
+            let height = bottom - sideTop;
+            let placement = fitsRight ? 'right' : 'left';
+            let bottomAnchor: number | undefined;
+
+            if (!fitsRight && !fitsLeft) {
+                const belowTop = Math.max(top, anchor.bottom + GAP);
+                const aboveBottom = Math.min(bottom, anchor.top - GAP);
+                const belowHeight = bottom - belowTop;
+                const aboveHeight = aboveBottom - top;
+                if (belowHeight >= MIN_BELOW_HEIGHT || (belowHeight >= MIN_PANEL_HEIGHT && belowHeight >= aboveHeight)) {
+                    placement = 'below';
+                    y = belowTop;
+                    height = belowHeight;
+                } else if (aboveHeight >= MIN_PANEL_HEIGHT) {
+                    placement = 'above';
+                    bottomAnchor = window.innerHeight - aboveBottom;
+                    height = aboveHeight;
+                } else {
+                    placement = 'viewport';
+                    y = top;
+                    height = bottom - top;
+                }
+            }
+
+            panel.style.width = `${Math.max(0, width)}px`;
+            panel.style.left = `${x}px`;
+            panel.style.top = bottomAnchor === undefined ? `${y}px` : 'auto';
+            panel.style.bottom = bottomAnchor === undefined ? 'auto' : `${bottomAnchor}px`;
+            const maxHeight = Math.max(0, Math.min(PANEL_MAX_HEIGHT, height));
+            panel.style.maxHeight = `${maxHeight}px`;
+            panel.dataset.placement = placement;
+            panel.dataset.compact = String(maxHeight < 156);
+        };
+
+        const schedule = () => {
+            if (frame !== null) return;
+            frame = requestAnimationFrame(() => {
+                frame = null;
+                position();
+            });
+        };
+
+        position();
+        panel.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+        const resize = new ResizeObserver(schedule);
+        for (const element of [generator, shell, header, dock]) {
+            if (element) resize.observe(element);
+        }
+        const movement = new MutationObserver(schedule);
+        movement.observe(generator, { attributes: true, attributeFilter: ['style', 'class'] });
+        if (dock) movement.observe(dock, { attributes: true, attributeFilter: ['style', 'hidden'] });
+        window.addEventListener('resize', schedule);
+        return () => {
+            if (frame !== null) cancelAnimationFrame(frame);
+            resize.disconnect();
+            movement.disconnect();
+            window.removeEventListener('resize', schedule);
+        };
+    }, [isOpen, generatorRef, panelRef]);
+}
+
+function ReferenceRow({
+    image, label, selected, atLimit, onApply, editor, children,
+}: {
+    image: string;
+    label: string;
+    selected: boolean;
+    atLimit: boolean;
+    onApply: () => void;
+    editor?: ReactNode;
+    children: ReactNode;
+}) {
+    const thumbnail = (
+        <WorkbenchImage
+            content={image}
+            alt=""
+            displayPixels={64}
+            loading="lazy"
+            deferFinalUpgrade
+            fit="cover"
+            showSurface={false}
+            containerClassName="h-10 w-16 shrink-0 overflow-hidden rounded-md border border-[var(--canvas-border)]"
+        />
+    );
+    return (
+        <div className="flex min-h-12 items-center gap-1 py-1">
+            {editor ? (
+                <div className="flex min-w-0 flex-1 items-center gap-2">{thumbnail}{editor}</div>
+            ) : (
+                <button
+                    type="button"
+                    onClick={onApply}
+                    disabled={selected || atLimit}
+                    aria-pressed={selected}
+                    title={label}
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left enabled:hover:bg-[var(--canvas-hover)]"
+                >
+                    {thumbnail}
+                    <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+                    <span className="canvas-context-quiet-action whitespace-nowrap">
+                        {selected ? <><Check size={12} />已添加</> : '加入'}
+                    </span>
+                </button>
+            )}
+            <div className="flex shrink-0 items-center">{children}</div>
+        </div>
+    );
 }
 
 export function ImageGeneratorResourceLibrary({
     isOpen,
-    resourceLibraryCount,
-    activeTab,
+    generatorRef,
+    panelRef,
     projectReferenceImages,
     favoriteReferences,
     recentHistory,
@@ -55,7 +200,6 @@ export function ImageGeneratorResourceLibrary({
     favoriteLabelDraft,
     isGenerating,
     onToggle,
-    onTabChange,
     onFavoriteLabelDraftChange,
     onApplyProjectReference,
     onApplyFavoriteReference,
@@ -68,195 +212,222 @@ export function ImageGeneratorResourceLibrary({
     onSaveReferenceFavorite,
     formatHistoryTime,
 }: ImageGeneratorResourceLibraryProps) {
-    if (resourceLibraryCount <= 0) {
-        return null;
-    }
-
+    const id = useId();
+    const triggerRef = useRef<HTMLButtonElement>(null);
+    const [lastTab, setLastTab] = useState<LibraryTab>('project');
     const tabOptions = [
-        { key: 'project' as const, label: '项目', count: projectReferenceImages.length, icon: LibraryBig },
-        { key: 'favorite' as const, label: '收藏', count: favoriteReferences.length, icon: Star },
-        { key: 'history' as const, label: '历史', count: recentHistory.length, icon: History },
-        { key: 'library' as const, label: '图库', count: referenceLibrary.length, icon: LibraryBig },
-    ].filter((tab) => tab.count > 0);
+        { key: 'project' as const, label: '项目', count: projectReferenceImages.length },
+        { key: 'favorite' as const, label: '收藏', count: favoriteReferences.length },
+        { key: 'library' as const, label: '图库', count: referenceLibrary.length },
+        { key: 'history' as const, label: '历史', count: recentHistory.length },
+    ].filter(tab => tab.count > 0);
+    const activeTab = tabOptions.find(tab => tab.key === lastTab)?.key ?? tabOptions[0]?.key;
+    const visible = isOpen && !!activeTab;
+    useResourceLibraryPosition(visible, generatorRef, panelRef);
 
-    const referenceLimitReached = referenceImages.length >= maxReferenceImages;
+    if (!activeTab) return null;
+
+    const selectedImages = new Set(referenceImages);
+    const favoriteImages = new Set(favoriteReferences.map(item => item.image));
+    const atLimit = referenceImages.length >= maxReferenceImages;
+    const close = () => {
+        onToggle();
+        triggerRef.current?.focus({ preventScroll: true });
+    };
+    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            close();
+            return;
+        }
+        if (!(event.target instanceof HTMLButtonElement) || event.target.getAttribute('role') !== 'tab') return;
+        const current = tabOptions.findIndex(tab => tab.key === activeTab);
+        const count = tabOptions.length;
+        const targets: Partial<Record<string, number>> = {
+            ArrowLeft: (current + count - 1) % count,
+            ArrowRight: (current + 1) % count,
+            Home: 0,
+            End: count - 1,
+        };
+        const next = targets[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        const key = tabOptions[next].key;
+        setLastTab(key);
+        document.getElementById(`${id}-${key}`)?.focus({ preventScroll: true });
+    };
 
     return (
-        <div className="relative" data-popover-menu>
+        <div className="shrink-0" data-popover-menu>
             <button
-                onClick={onToggle}
-                className={`relative flex items-center justify-center rounded-lg px-2 py-1 text-[11px] font-medium transition-all ${isOpen ? 'bg-violet-50 text-violet-600' : 'text-slate-500 hover:bg-white'}`}
+                ref={triggerRef}
+                type="button"
+                data-testid="image-generator-resource-button"
                 title="资源库"
+                aria-expanded={visible}
+                aria-controls={visible ? id : undefined}
+                onClick={onToggle}
+                className="canvas-context-quiet-action gap-1.5 whitespace-nowrap"
             >
-                <FolderOpen size={13} />
-                <span className={`ml-1 inline-flex min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-bold ${isOpen ? 'bg-violet-500 text-white' : 'bg-slate-200 text-slate-500'}`}>{resourceLibraryCount}</span>
+                <FolderOpen size={14} />资源库
             </button>
-
-            {isOpen && (
-                <div className="absolute bottom-full right-0 mb-1 bg-white/96 backdrop-blur-xl rounded-[16px] shadow-lg border border-slate-200/60 z-30 w-[400px] overflow-hidden">
-                    <div className="flex items-center border-b border-slate-100 px-1 pt-1">
-                        {tabOptions.map((tab) => (
-                            <button
-                                key={tab.key}
-                                type="button"
-                                onClick={() => onTabChange(tab.key)}
-                                className={`flex items-center gap-1 px-3 py-2 text-xs font-medium border-b-2 transition-colors ${
-                                    activeTab === tab.key
-                                        ? 'border-violet-500 text-violet-700'
-                                        : 'border-transparent text-slate-500 hover:text-slate-700'
-                                }`}
-                            >
-                                <tab.icon size={12} />
-                                {tab.label}
-                                <span className={`text-[10px] ${activeTab === tab.key ? 'text-violet-500' : 'text-slate-400'}`}>({tab.count})</span>
-                            </button>
-                        ))}
+            {visible && createPortal(
+                <div
+                    ref={panelRef}
+                    id={id}
+                    data-popover-menu
+                    data-testid="image-generator-resource-library"
+                    role="region"
+                    aria-label="资源库"
+                    className="canvas-context-glass group/resource-library fixed z-[225] flex flex-col overflow-hidden"
+                    onKeyDown={handleKeyDown}
+                >
+                    <div className="canvas-context-popover-header !min-h-10 !px-2 !py-1">
+                        <div className="flex flex-wrap items-center gap-0.5" role="tablist" aria-label="资源来源">
+                            {tabOptions.map(tab => (
+                                <button
+                                    key={tab.key}
+                                    id={`${id}-${tab.key}`}
+                                    type="button"
+                                    role="tab"
+                                    aria-controls={`${id}-items`}
+                                    aria-selected={activeTab === tab.key}
+                                    tabIndex={activeTab === tab.key ? 0 : -1}
+                                    onClick={() => setLastTab(tab.key)}
+                                    className="canvas-context-quiet-action whitespace-nowrap !text-xs aria-selected:bg-[var(--canvas-hover-strong)] aria-selected:font-semibold"
+                                >
+                                    {tab.label}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                            {activeTab === 'history' ? (
+                                <button type="button" onClick={onClearHistory} title="清空历史和图库" className="canvas-context-quiet-action whitespace-nowrap">清空历史</button>
+                            ) : (
+                                <span aria-live="polite" className="whitespace-nowrap text-[11px] tabular-nums text-[var(--canvas-text-secondary)]">
+                                    已添加 {referenceImages.length} / {maxReferenceImages}
+                                </span>
+                            )}
+                            <button type="button" title="关闭资源库" aria-label="关闭资源库" className="canvas-context-icon-action" onClick={close}><X size={14} /></button>
+                        </div>
                     </div>
-
-                    <div className="max-h-[280px] overflow-y-auto panel-scroll p-2">
+                    <div
+                        key={activeTab}
+                        id={`${id}-items`}
+                        role="tabpanel"
+                        tabIndex={0}
+                        aria-labelledby={`${id}-${activeTab}`}
+                        className="canvas-context-popover-body p-2.5 group-data-[compact=true]/resource-library:py-1"
+                    >
                         {activeTab === 'project' && (
-                            <div className="grid grid-cols-4 gap-1.5">
-                                {projectReferenceImages.slice(0, 8).map((item) => {
-                                    const alreadySelected = hasSelectedReference(referenceImages, item.image);
+                            <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2">
+                                {projectReferenceImages.map(item => {
+                                    const selected = selectedImages.has(item.image);
                                     return (
                                         <button
                                             key={item.id}
                                             type="button"
                                             onClick={() => onApplyProjectReference(item)}
-                                            disabled={alreadySelected || referenceLimitReached}
-                                            className={`overflow-hidden rounded-lg border text-left transition-all ${
-                                                alreadySelected ? 'cursor-not-allowed border-violet-200 bg-violet-50/80 opacity-60' : 'border-slate-200/60 bg-white hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-sm'
-                                            }`}
+                                            disabled={selected || atLimit}
+                                            aria-pressed={selected}
                                             title={item.label}
+                                            className="canvas-context-reference-card disabled:cursor-default"
                                         >
-                                            <WorkbenchImage content={item.image} alt={item.label} containerClassName="h-[56px] w-full" imageClassName="transition-transform duration-200 hover:scale-[1.03]" fit="cover" showSurface={false} />
-                                            <div className="px-1.5 py-1">
-                                                <div className="truncate text-[10px] font-medium text-slate-700">{item.label}</div>
-                                            </div>
+                                            <WorkbenchImage content={item.image} alt="" displayPixels={120} loading="lazy" deferFinalUpgrade fit="cover" showSurface={false}
+                                                containerClassName="h-[72px] w-full group-data-[compact=true]/resource-library:h-9" />
+                                            {selected && <span className="canvas-context-reference-check"><Check size={11} aria-hidden="true" /></span>}
+                                            <span className="block truncate px-2 leading-5">{item.label}</span>
                                         </button>
                                     );
                                 })}
                             </div>
                         )}
-
                         {activeTab === 'favorite' && (
-                            <div className="grid grid-cols-4 gap-1.5">
-                                {favoriteReferences.slice(0, 8).map((item) => {
-                                    const alreadySelected = hasSelectedReference(referenceImages, item.image);
-                                    const isEditingLabel = editingFavoriteId === item.id;
+                            <div className="divide-y divide-[var(--divider)]">
+                                {favoriteReferences.map(item => {
+                                    const editing = editingFavoriteId === item.id;
                                     return (
-                                        <div key={item.id} className="overflow-hidden rounded-lg border border-slate-200/60 bg-white">
-                                            <button
-                                                type="button"
-                                                onClick={() => onApplyFavoriteReference(item)}
-                                                disabled={alreadySelected || referenceLimitReached}
-                                                aria-label={`加入常用参考 ${item.label}`}
-                                                className={`group block w-full text-left ${alreadySelected ? 'cursor-not-allowed opacity-60' : ''}`}
-                                            >
-                                                <WorkbenchImage content={item.image} alt={item.label} containerClassName="h-[56px] w-full" imageClassName="transition-transform duration-200 group-hover:scale-[1.03]" fit="cover" showSurface={false} />
-                                            </button>
-                                            <div className="px-1.5 py-1">
-                                                {isEditingLabel ? (
-                                                    <div className="flex items-center gap-1">
-                                                        <input value={favoriteLabelDraft} title="常用参考名称" aria-label="常用参考名称" onChange={(event) => onFavoriteLabelDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') onCommitFavoriteRename(item.id); }} className="min-w-0 flex-1 rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-700 outline-none focus:border-violet-400" />
-                                                        <button type="button" onClick={() => onCommitFavoriteRename(item.id)} className="rounded bg-violet-500 p-0.5 text-white hover:bg-violet-600" title="保存常用参考名称" aria-label="保存常用参考名称"><Check size={10} /></button>
-                                                    </div>
-                                                ) : (
-                                                    <div className="truncate text-[10px] font-medium text-slate-700">{item.label}</div>
-                                                )}
-                                                <div className="mt-0.5 flex items-center justify-end gap-0.5">
-                                                    {!isEditingLabel && <button type="button" onClick={() => onStartRenameFavorite(item)} className="rounded p-0.5 text-slate-400 hover:bg-slate-50 hover:text-slate-600" title="重命名常用参考" aria-label="重命名常用参考"><Pencil size={10} /></button>}
-                                                    <button type="button" onClick={() => onDeleteFavorite(item.id)} className="rounded p-0.5 text-rose-400 hover:bg-rose-50 hover:text-rose-600" title="删除常用参考" aria-label="删除常用参考"><Trash2 size={10} /></button>
-                                                </div>
-                                            </div>
-                                        </div>
+                                        <ReferenceRow
+                                            key={item.id}
+                                            image={item.image}
+                                            label={item.label}
+                                            selected={selectedImages.has(item.image)}
+                                            atLimit={atLimit}
+                                            onApply={() => onApplyFavoriteReference(item)}
+                                            editor={editing && (
+                                                <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={event => {
+                                                    event.preventDefault();
+                                                    onCommitFavoriteRename(item.id);
+                                                }}>
+                                                    <input autoFocus value={favoriteLabelDraft} aria-label="常用参考名称" onChange={event => onFavoriteLabelDraftChange(event.target.value)}
+                                                        className="canvas-settings-input h-7 min-w-0 flex-1 rounded-md px-2 text-xs" />
+                                                    <button type="submit" className="canvas-context-icon-action" title="保存常用参考名称" aria-label="保存常用参考名称"><Check size={14} /></button>
+                                                </form>
+                                            )}
+                                        >
+                                            {!editing && <button type="button" className="canvas-context-icon-action" onClick={() => onStartRenameFavorite(item)} title="重命名常用参考" aria-label="重命名常用参考"><Pencil size={14} /></button>}
+                                            <button type="button" className="canvas-context-icon-action" onClick={() => onDeleteFavorite(item.id)} title="删除常用参考" aria-label="删除常用参考"><Trash2 size={14} /></button>
+                                        </ReferenceRow>
                                     );
                                 })}
                             </div>
                         )}
-
-                        {activeTab === 'history' && (
-                            <div>
-                                <div className="divide-y divide-slate-100">
-                                    {recentHistory.slice(0, 5).map((item) => (
-                                        <div key={item.id} className="flex items-center gap-2 py-2 px-1">
-                                            <div className="min-w-0 flex-1">
-                                                <div className="truncate text-xs font-medium text-slate-700">{item.prompt}</div>
-                                                <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                                                    <span className="text-[10px] text-slate-400">{item.aspectRatio}</span>
-                                                    <span className="text-[10px] text-slate-300">·</span>
-                                                    <span className="text-[10px] text-slate-400">{item.imageSize}</span>
-                                                    <span className="text-[10px] text-slate-300">·</span>
-                                                    <span className="text-[10px] text-slate-400">{item.generateCount}张</span>
-                                                    {item.referenceImages.length > 0 && (
-                                                        <>
-                                                            <span className="text-[10px] text-slate-300">·</span>
-                                                            <span className="text-[10px] text-amber-600">{item.referenceImages.length}张参考图</span>
-                                                        </>
-                                                    )}
-                                                </div>
-                                            </div>
-                                            <span className="text-[10px] text-slate-400 flex-shrink-0">{formatHistoryTime(item.createdAt)}</span>
+                        {activeTab === 'library' && (
+                            <div className="divide-y divide-[var(--divider)]">
+                                {referenceLibrary.map((item, index) => {
+                                    const favorited = favoriteImages.has(item.image);
+                                    return (
+                                        <ReferenceRow
+                                            key={item.image}
+                                            image={item.image}
+                                            label={item.prompt || `参考图 ${index + 1}`}
+                                            selected={selectedImages.has(item.image)}
+                                            atLimit={atLimit}
+                                            onApply={() => onApplyReferenceLibraryImage(item.image)}
+                                        >
                                             <button
                                                 type="button"
+                                                className="canvas-context-icon-action"
+                                                onClick={() => onSaveReferenceFavorite(item.image, item.prompt)}
+                                                aria-pressed={favorited}
+                                                title={favorited ? '已收藏' : '收藏图片'}
+                                                aria-label={favorited ? '已收藏' : '收藏图片'}
+                                            >
+                                                <Star size={15} className={favorited ? 'fill-current' : undefined} />
+                                            </button>
+                                        </ReferenceRow>
+                                    );
+                                })}
+                            </div>
+                        )}
+                        {activeTab === 'history' && (
+                            <div className="divide-y divide-[var(--divider)]">
+                                {recentHistory.map(item => {
+                                    const details = [item.aspectRatio, item.imageSize, `${item.generateCount} 张`];
+                                    if (item.referenceImages.length) details.push(`${item.referenceImages.length} 张参考图`);
+                                    details.push(formatHistoryTime(item.createdAt));
+                                    return (
+                                        <div key={item.id} className="flex min-h-12 items-center gap-2 px-0.5 py-1.5">
+                                            <div className="min-w-0 flex-1">
+                                                <div className="truncate text-xs font-medium" title={item.prompt}>{item.prompt}</div>
+                                                <div className="mt-0.5 text-[11px] text-[var(--canvas-text-secondary)]">{details.join(' · ')}</div>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                className="canvas-context-quiet-action whitespace-nowrap bg-[var(--canvas-hover)] disabled:opacity-50"
                                                 onClick={() => onApplyHistoryItem(item)}
                                                 disabled={isGenerating}
-                                                className={`flex-shrink-0 inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                                                    isGenerating ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'bg-violet-500 text-white hover:bg-violet-600'
-                                                }`}
                                             >
-                                                <RotateCcw size={10} />
                                                 回填
                                             </button>
                                         </div>
-                                    ))}
-                                </div>
-                                <div className="mt-1 flex justify-end px-1">
-                                    <button
-                                        type="button"
-                                        onClick={onClearHistory}
-                                        className="text-[10px] text-slate-400 hover:text-red-500 transition-colors"
-                                    >
-                                        清空历史
-                                    </button>
-                                </div>
-                            </div>
-                        )}
-
-                        {activeTab === 'library' && (
-                            <div className="grid grid-cols-4 gap-1.5">
-                                {referenceLibrary.slice(0, 8).map((item, index) => {
-                                    const alreadySelected = hasSelectedReference(referenceImages, item.image);
-                                    const isFavorited = favoriteReferences.some((favorite) => favorite.image === item.image);
-                                    return (
-                                        <div key={`${item.historyId}-${index}`} className={`group overflow-hidden rounded-lg border text-left transition-all ${alreadySelected ? 'border-sky-200 bg-sky-50/80 opacity-60' : 'border-slate-200/60 bg-white hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-sm'}`}>
-                                            <div className="relative">
-                                                <button type="button" onClick={() => onApplyReferenceLibraryImage(item.image)} disabled={alreadySelected || referenceLimitReached} className={`block w-full text-left ${alreadySelected ? 'cursor-not-allowed' : ''}`} title={`加入参考图库 ${index + 1}`} aria-label={`加入参考图库 ${index + 1}`}>
-                                                    <WorkbenchImage content={item.image} alt={`参考图库 ${index + 1}`} containerClassName="h-[56px] w-full" imageClassName="transition-transform duration-200 group-hover:scale-[1.03]" fit="cover" showSurface={false} />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onSaveReferenceFavorite(item.image, item.prompt)}
-                                                    className={`absolute right-1 top-1 rounded-full p-0.5 shadow-sm ${isFavorited ? 'bg-amber-500 text-white' : 'bg-white/90 text-slate-500 hover:bg-amber-50 hover:text-amber-600'}`}
-                                                    title={isFavorited ? '已收藏' : '收藏'}
-                                                >
-                                                    <Star size={10} className={isFavorited ? 'fill-current' : ''} />
-                                                </button>
-                                            </div>
-                                            <div className="px-1.5 py-1">
-                                                <div className="truncate text-[10px] text-slate-500">{item.prompt}</div>
-                                            </div>
-                                        </div>
                                     );
                                 })}
                             </div>
                         )}
-
-                        {resourceLibraryCount === 0 && (
-                            <div className="py-8 text-center text-xs text-slate-400">暂无资源</div>
-                        )}
                     </div>
-                </div>
+                </div>,
+                document.body,
             )}
         </div>
     );

@@ -67,7 +67,7 @@ describe('LayerTreeBuilder', () => {
         });
 
         expect(result.rows.map((row) => row.element.id)).toEqual(['frame']);
-        expect(result.totalHeight).toBe(40);
+        expect(result.totalHeight).toBe(36);
     });
 
     it('filters by label, layer type, storyboard-only, and storyboard audit state', () => {
@@ -131,7 +131,7 @@ describe('LayerTreeBuilder', () => {
         });
 
         expect(result.rows.map((row) => row.element.id)).toEqual(['shot-2', 'shot-10', 'shot-b']);
-        expect(result.rows.map((row) => row.top)).toEqual([0, 40, 80]);
+        expect(result.rows.map((row) => row.top)).toEqual([0, 36, 72]);
     });
 
     it('returns virtualized rows with overscan around the viewport', () => {

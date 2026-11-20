@@ -1,34 +1,21 @@
-import { ChevronLeft, Sparkles, Cloud, CloudOff, HardDrive } from 'lucide-react';
+import { Check, ChevronLeft, CircleAlert, LoaderCircle } from 'lucide-react';
 import Link from 'next/link';
-import { ApiSettingsButton } from '@/components/lovart/ApiSettingsButton';
-import { CanvasWorkbenchSwitcher } from '@/components/lovart/CanvasWorkbenchSwitcher';
+import type { KeyboardEvent } from 'react';
+import { CanvasWorkbenchSwitcher, type CanvasWorkbenchSwitcherProps } from '@/components/lovart/CanvasWorkbenchSwitcher';
 
 export type CanvasSaveStatus = 'saved' | 'saving' | 'offline';
 
-interface CanvasHeaderProps {
+interface CanvasHeaderProps extends CanvasWorkbenchSwitcherProps {
     title: string;
     isLoading: boolean;
     isSignedIn: boolean;
     saveStatus: CanvasSaveStatus;
-    elementCount: number;
-    selectionCount: number;
-    historyCount: number;
-    referenceCount: number;
-    showLayers: boolean;
-    showHistory: boolean;
-    showMedia: boolean;
-    showReferences: boolean;
-    showChat: boolean;
-    autoSaveGenerated: boolean;
     onTitleChange: (title: string) => void;
-    onToggleLayers: () => void;
-    onToggleHistory: () => void;
-    onToggleMedia: () => void;
-    onToggleReferences: () => void;
-    onToggleChat: () => void;
-    onOpenCommandPalette: () => void;
-    onOpenShortcutHelp: () => void;
-    onToggleAutoSaveGenerated: () => void;
+}
+
+function preserveButtonActivation(event: KeyboardEvent<HTMLElement>) {
+    // The canvas also uses Space for temporary panning.
+    if (event.code === 'Space' && event.target instanceof HTMLButtonElement) event.stopPropagation();
 }
 
 export function CanvasHeader({
@@ -36,156 +23,61 @@ export function CanvasHeader({
     isLoading,
     isSignedIn,
     saveStatus,
-    elementCount,
-    selectionCount,
-    historyCount,
-    referenceCount,
-    showLayers,
-    showHistory,
-    showMedia,
-    showReferences,
-    showChat,
-    autoSaveGenerated,
     onTitleChange,
-    onToggleLayers,
-    onToggleHistory,
-    onToggleMedia,
-    onToggleReferences,
-    onToggleChat,
-    onOpenCommandPalette,
-    onOpenShortcutHelp,
-    onToggleAutoSaveGenerated,
+    ...panelProps
 }: CanvasHeaderProps) {
+    const isSaved = saveStatus === 'saved' && isSignedIn;
+    const isSaving = saveStatus === 'saving' && isSignedIn;
+    const saveLabel = isSaved ? '已保存到本机' : isSaving ? '保存中' : isSignedIn ? '保存失败' : '未登录';
+    const SaveIcon = isSaved ? Check : isSaving ? LoaderCircle : CircleAlert;
+
     return (
-        <header className="canvas-toolbar pointer-events-none absolute top-0 left-0 z-50 flex h-12 w-full items-center justify-between px-4">
-            <div className="pointer-events-auto flex min-w-0 items-center gap-2">
-                <Link href="/projects" className="canvas-toolbar-link flex items-center gap-0.5 rounded-lg px-1.5 py-1 text-[13px] transition-colors">
-                    <ChevronLeft size={14} />
+        <header
+            className="canvas-header pointer-events-none absolute z-50 flex items-start justify-between gap-2"
+            onKeyDown={preserveButtonActivation}
+            onKeyUp={preserveButtonActivation}
+        >
+            <div
+                role="group"
+                aria-label="项目"
+                data-testid="canvas-header-project"
+                className="canvas-header-group canvas-floating-toolbar-surface workbench-panel-elevated pointer-events-auto flex min-w-0 items-center gap-0.5 p-[3px]"
+            >
+                <Link
+                    href="/projects"
+                    aria-label="返回项目列表"
+                    title="返回项目列表"
+                    className="canvas-header-control tool-btn shrink-0"
+                >
+                    <ChevronLeft size={16} aria-hidden="true" />
                     <span className="hidden sm:inline">返回</span>
                 </Link>
-                <div className="canvas-toolbar-divider h-3.5 w-px" />
-                <div className="flex min-w-0 items-center gap-2">
-                    <input
-                        type="text"
-                        value={title}
-                        onChange={(event) => onTitleChange(event.target.value)}
-                        className="canvas-title-input w-36 rounded-lg border-none bg-transparent px-1.5 py-0.5 text-[13px] font-semibold outline-none transition-colors"
-                        placeholder="未命名"
-                        disabled={isLoading}
-                        data-testid="canvas-title-input"
-                    />
-                    <div
-                        className="flex items-center gap-1.5"
-                        data-testid="canvas-save-status"
-                        data-status={saveStatus}
-                    >
-                        {saveStatus === 'saving' && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-sky-500">
-                                <Cloud size={11} className="animate-pulse" />
-                                <span className="hidden md:inline">保存中</span>
-                            </span>
-                        )}
-                        {saveStatus === 'saved' && isSignedIn && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
-                                <Cloud size={11} />
-                                <span className="hidden md:inline">已保存</span>
-                            </span>
-                        )}
-                        {saveStatus === 'offline' && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-rose-500">
-                                <CloudOff size={11} />
-                                <span className="hidden md:inline">离线</span>
-                            </span>
-                        )}
-                        {!isSignedIn && (
-                            <span className="inline-flex items-center text-[11px] text-amber-500">未登录</span>
-                        )}
-                    </div>
-                    <span className="canvas-counter-badge hidden rounded-md px-1.5 py-px text-[10px] font-medium lg:inline-flex">
-                        {elementCount} 项
-                    </span>
-                </div>
-            </div>
-
-            <div className="pointer-events-auto flex items-center gap-2">
-                <CanvasWorkbenchSwitcher
-                    showLayers={showLayers}
-                    showHistory={showHistory}
-                    showMedia={showMedia}
-                    showReferences={showReferences}
-                    showChat={showChat}
-                    elementCount={elementCount}
-                    selectionCount={selectionCount}
-                    historyCount={historyCount}
-                    referenceCount={referenceCount}
-                    onToggleLayers={onToggleLayers}
-                    onToggleHistory={onToggleHistory}
-                    onToggleMedia={onToggleMedia}
-                    onToggleReferences={onToggleReferences}
-                    onToggleChat={onToggleChat}
-                    onOpenCommandPalette={onOpenCommandPalette}
-                    onOpenShortcutHelp={onOpenShortcutHelp}
+                <input
+                    type="text"
+                    aria-label="项目名称"
+                    title={title || '未命名'}
+                    value={title}
+                    onChange={(event) => onTitleChange(event.target.value)}
+                    className="canvas-title-input rounded-lg border-none bg-transparent px-1.5 text-[13px] font-semibold"
+                    placeholder="未命名"
+                    disabled={isLoading}
+                    data-testid="canvas-title-input"
                 />
-
-                <div className="flex items-center gap-1.5 xl:hidden">
-                    <button
-                        onClick={onToggleLayers}
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-semibold transition-colors ${showLayers ? 'canvas-header-toggle canvas-header-toggle-active' : 'canvas-header-toggle'}`}
-                        title={showLayers ? '关闭图层面板' : '打开图层面板'}
-                        data-testid="canvas-layers-toggle"
-                    >
-                        层
-                    </button>
-                    <button
-                        onClick={onToggleHistory}
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-semibold transition-colors ${showHistory ? 'bg-violet-600 text-white' : 'canvas-header-toggle'}`}
-                        title={showHistory ? '关闭历史侧栏' : '打开历史侧栏'}
-                        data-testid="canvas-history-toggle"
-                    >
-                        史
-                    </button>
-                    <button
-                        onClick={onToggleMedia}
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-semibold transition-colors ${showMedia ? 'bg-sky-600 text-white' : 'canvas-header-toggle'}`}
-                        title={showMedia ? '关闭媒体历史' : '打开媒体历史'}
-                        data-testid="canvas-media-toggle"
-                    >
-                        媒
-                    </button>
-                    <button
-                        onClick={onToggleReferences}
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-semibold transition-colors ${showReferences ? 'bg-violet-600 text-white' : 'canvas-header-toggle'}`}
-                        title={showReferences ? '关闭项目参考库' : '打开项目参考库'}
-                        data-testid="canvas-reference-toggle"
-                    >
-                        参
-                    </button>
-                    <button
-                        onClick={onToggleChat}
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${showChat ? 'canvas-header-toggle canvas-header-toggle-active' : 'canvas-header-toggle'}`}
-                        title={showChat ? '关闭 AI 对话' : '打开 AI 对话'}
-                        data-testid="canvas-chat-toggle"
-                    >
-                        <Sparkles size={13} />
-                    </button>
-                </div>
-
-                <button
-                    onClick={onToggleAutoSaveGenerated}
-                    className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                        autoSaveGenerated
-                            ? 'canvas-header-toggle canvas-header-toggle-active'
-                            : 'canvas-header-toggle'
-                    }`}
-                    title={autoSaveGenerated ? '关闭生成结果自动落盘' : '开启生成结果自动落盘'}
+                <span
+                    role="status"
+                    aria-atomic="true"
+                    title={saveLabel}
+                    className="canvas-header-save-status flex shrink-0 items-center gap-1 whitespace-nowrap px-1.5 text-xs"
+                    data-testid="canvas-save-status"
+                    data-status={saveStatus}
+                    data-tone={isSaved ? 'neutral' : isSaving ? 'pending' : isSignedIn ? 'error' : 'warning'}
                 >
-                    <HardDrive size={14} />
-                    {autoSaveGenerated && (
-                        <span className="canvas-status-dot absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full border-[1.5px] bg-green-500" />
-                    )}
-                </button>
-                <ApiSettingsButton />
+                    <SaveIcon size={14} aria-hidden="true" className={isSaving ? 'motion-safe:animate-spin' : undefined} />
+                    <span className={isSaved ? 'sr-only' : undefined}>{saveLabel}</span>
+                </span>
             </div>
+
+            <CanvasWorkbenchSwitcher {...panelProps} />
         </header>
     );
 }

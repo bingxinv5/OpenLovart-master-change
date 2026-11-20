@@ -60,7 +60,7 @@ export function ZoomControl({ scale, onZoomIn, onZoomOut, onZoomTo, onFitToScree
                     ))}
                 </div>
             )}
-            <div className="canvas-control-bar flex items-center rounded-lg p-1">
+            <div className="canvas-floating-toolbar-surface workbench-panel-elevated flex items-center p-1">
                 <button onClick={onZoomOut} className="canvas-control-button rounded p-1.5" title="缩小 (Ctrl+-)">
                     <Minus size={16} />
                 </button>

@@ -10,6 +10,7 @@ interface UseCanvasSelectionBridgeOptions {
     setSelectedIds: (ids: string[]) => void;
     openChat: () => void;
     showToast: (message: string, type?: CanvasToastType) => void;
+    onFinishCanvasSelect?: () => void;
 }
 
 export function useCanvasSelectionBridge({
@@ -18,9 +19,16 @@ export function useCanvasSelectionBridge({
     setSelectedIds,
     openChat,
     showToast,
+    onFinishCanvasSelect,
 }: UseCanvasSelectionBridgeOptions) {
     const [canvasSelectMode, setCanvasSelectMode] = useState<CanvasSelectMode | null>(null);
     const canvasSelectSourceRef = useRef<string | null>(null);
+
+    const finishCanvasSelect = useCallback(() => {
+        setCanvasSelectMode(null);
+        canvasSelectSourceRef.current = null;
+        onFinishCanvasSelect?.();
+    }, [onFinishCanvasSelect]);
 
     const handleRequestCanvasSelectImage = useCallback((overrideGeneratorId?: string) => {
         const generatorId = overrideGeneratorId || selectedIds[0];
@@ -40,8 +48,7 @@ export function useCanvasSelectionBridge({
         if (!element.content) return;
         const pickedContent = element.content;
         const sourceInfo = parseCanvasSelectSource(canvasSelectSourceRef.current);
-        setCanvasSelectMode(null);
-        canvasSelectSourceRef.current = null;
+        finishCanvasSelect();
 
         if (!sourceInfo) return;
 
@@ -62,16 +69,15 @@ export function useCanvasSelectionBridge({
                 element.type === 'video' ? 'video' : 'image',
             );
         }, 50);
-    }, [setSelectedIds]);
+    }, [finishCanvasSelect, setSelectedIds]);
 
     const handleCancelCanvasSelect = useCallback(() => {
         const sourceInfo = parseCanvasSelectSource(canvasSelectSourceRef.current);
-        setCanvasSelectMode(null);
-        canvasSelectSourceRef.current = null;
+        finishCanvasSelect();
         if (sourceInfo?.kind === 'generator') {
             setSelectedIds([sourceInfo.generatorId]);
         }
-    }, [setSelectedIds]);
+    }, [finishCanvasSelect, setSelectedIds]);
 
     const handlePickFromCanvasForChat = useCallback(() => {
         canvasSelectSourceRef.current = AI_CHAT_PICK_SOURCE;

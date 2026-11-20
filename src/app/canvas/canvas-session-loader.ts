@@ -12,10 +12,9 @@ import type { PendingGeneration, PendingSubmission } from './generation-persiste
 import type { CanvasChunkManifestEntry, CanvasChunkStats } from './project-storage';
 import {
     loadCanvasProjectHeader,
-    loadCanvasProjectBundle,
+    loadCanvasProjectRows,
     loadCanvasProjectRowsByManifest,
     dedupeCanvasElements,
-    getChunkLoadOrder,
 } from './project-storage';
 import { loadViewportState } from './viewport-persistence';
 import { loadPendingGenerations, loadPendingSubmissions } from './generation-persistence';
@@ -69,7 +68,7 @@ export interface LoadCanvasSessionOptions {
  *
  * Load order:
  * 1. Project header (IndexedDB)
- * 2. Elements — chunked for large projects, bundle for small (IndexedDB)
+ * 2. Elements from the chunk manifest or the project's IndexedDB rows
  * 3. Pending generation tasks (sessionStorage)
  * 4. Pending submissions (sessionStorage)
  * 5. Viewport state (localStorage)
@@ -104,16 +103,14 @@ export async function loadCanvasSession(
         totalChunkElements >= CHUNK_PREHEAT_THRESHOLD
     ) {
         // Large project: chunked loading
-        const orderedChunks = getChunkLoadOrder(project.canvas_chunk_manifest || []);
         canvasRows = await loadCanvasProjectRowsByManifest<CanvasElement>(
             projectId,
-            orderedChunks,
+            project.canvas_chunk_manifest || [],
             onChunkProgress,
         );
     } else {
-        // Small project: bundle loading
-        const bundle = await loadCanvasProjectBundle<CanvasElement>(database, projectId);
-        canvasRows = bundle.canvasRows;
+        // Also handles older projects without a manifest.
+        canvasRows = await loadCanvasProjectRows<CanvasElement>(projectId);
     }
 
     // 3. Deduplicate

@@ -28,7 +28,7 @@ interface CanvasFloatingToolPanelsProps {
     selectedGeneratorElement: CanvasElement | null;
     selectedGeneratorPanelStyle: CSSProperties | null | undefined;
     storyboardPlannerSourceElement: CanvasElement | null;
-    storyboardPlannerPanelStyle: CSSProperties | null | undefined;
+    storyboardPlannerDock: NonNullable<StoryboardPlannerPanelProps['dock']>;
     selectedModel: StoryboardPlannerPanelProps['selectedModel'];
     projectReferenceItems: StoryboardPlannerPanelProps['projectReferenceImages'];
     generatorPanelCanvasImages: StoryboardPlannerPanelProps['canvasImages'];
@@ -51,6 +51,7 @@ interface CanvasFloatingToolPanelsProps {
     onRecoverVideoTask: VideoGeneratorPanelProps['onRecoverTask'];
     onRecordProjectMediaItem: VideoGeneratorPanelProps['onRecordProjectMediaItem'];
     onClearSelection: () => void;
+    onRequestStoryboardReference: (sourceElementId: string) => void;
     onCloseStoryboardPlannerSource: () => void;
     storyboardExportProps: StoryboardExportSelectionProps;
     selectedAnnotateImageElement: CanvasElement | null;
@@ -81,7 +82,7 @@ export function CanvasFloatingToolPanels({
     selectedGeneratorElement,
     selectedGeneratorPanelStyle,
     storyboardPlannerSourceElement,
-    storyboardPlannerPanelStyle,
+    storyboardPlannerDock,
     selectedModel,
     projectReferenceItems,
     generatorPanelCanvasImages,
@@ -104,6 +105,7 @@ export function CanvasFloatingToolPanels({
     onRecoverVideoTask,
     onRecordProjectMediaItem,
     onClearSelection,
+    onRequestStoryboardReference,
     onCloseStoryboardPlannerSource,
     storyboardExportProps,
     selectedAnnotateImageElement,
@@ -151,19 +153,19 @@ export function CanvasFloatingToolPanels({
                 />
             )}
 
-            {storyboardPlannerSourceElement && storyboardPlannerPanelStyle && (
+            {storyboardPlannerSourceElement && (
                 <StoryboardPlannerPanel
                     key={`source-storyboard:${storyboardPlannerSourceElement.id}`}
                     elementId={storyboardPlannerSourceElement.id}
                     anchorElement={storyboardPlannerSourceElement}
                     visualViewportRef={visualViewportRef}
-                    style={storyboardPlannerPanelStyle}
+                    dock={storyboardPlannerDock}
                     selectedModel={selectedModel}
                     projectReferenceImages={projectReferenceItems}
                     onUseProjectReferenceImage={onUseProjectReferenceImage}
                     canvasImages={generatorPanelCanvasImages}
                     selectedCanvasImageIds={[storyboardPlannerSourceElement.id]}
-                    onRequestCanvasSelect={() => onRequestCanvasSelectImage(storyboardPlannerSourceElement.id)}
+                    onRequestCanvasSelect={() => onRequestStoryboardReference(storyboardPlannerSourceElement.id)}
                     onClose={onCloseStoryboardPlannerSource}
                     onCreateDraft={onCreateStoryboardDraft}
                 />
@@ -221,6 +223,7 @@ export function CanvasFloatingToolPanels({
                     key={`annotate:${selectedAnnotateImageElement.id}`}
                     element={selectedAnnotateImageElement}
                     style={selectedAnnotateImagePanelStyle}
+                    visualViewportRef={visualViewportRef}
                     isSubmitting={isAnnotateImageSubmitting}
                     submitStatusText={annotateImageSubmitStatus}
                     onCancelSubmit={() => onCancelImageWorkerTask('标注任务')}
@@ -234,6 +237,7 @@ export function CanvasFloatingToolPanels({
                     key={`crop:${selectedCropImageElement.id}`}
                     element={selectedCropImageElement}
                     style={selectedCropImagePanelStyle}
+                    visualViewportRef={visualViewportRef}
                     isSubmitting={isCropImageSubmitting}
                     submitStatusText={cropImageSubmitStatus}
                     onCancelSubmit={() => onCancelImageWorkerTask('裁剪任务')}
@@ -247,6 +251,7 @@ export function CanvasFloatingToolPanels({
                     key={`split-storyboard:${selectedSplitStoryboardElement.id}`}
                     element={selectedSplitStoryboardElement}
                     style={selectedSplitStoryboardPanelStyle}
+                    visualViewportRef={visualViewportRef}
                     isSubmitting={isSplitStoryboardSubmitting}
                     submitStatusText={splitStoryboardSubmitStatus}
                     onCancelSubmit={() => onCancelImageWorkerTask('分镜切割任务')}

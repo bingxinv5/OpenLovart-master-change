@@ -1,6 +1,8 @@
 'use client';
 
 import { v4 as uuidv4 } from 'uuid';
+import { IMAGE_REF_PREFIX } from './element-image-refs';
+export { IMAGE_REF_PREFIX } from './element-image-refs';
 
 /**
  * ImageStore — 独立的图片 Blob 存储系统
@@ -70,9 +72,6 @@ function toImageStorageError(error: unknown): ImageStorageError {
     error,
   );
 }
-
-/** 引用前缀 */
-export const IMAGE_REF_PREFIX = 'imgref://';
 
 // ── 判断 / 转换工具 ──────────────────────────────────────────
 
@@ -211,6 +210,21 @@ export interface ImagePreviewResource {
   url: string;
   resolvedLevel: number | null;
   release: () => void;
+}
+
+/** Borrow a small, already resident still image without reading IndexedDB or decoding an original. */
+export function acquireCachedImageThumbnail(content: string): ImagePreviewResource | null {
+  if (!isImageRef(content)) return null;
+  const id = getRefId(content);
+  for (const level of [256, 64]) {
+    const key = lodKey(id, level);
+    const url = _blobUrlCache.get(key);
+    if (url) {
+      touchLRU(key);
+      return { url, resolvedLevel: level, release: retainCacheKeys([key]) };
+    }
+  }
+  return null;
 }
 
 /** Keep mounted preview URLs valid while unrelated images churn through the LRU. */
@@ -651,6 +665,7 @@ export function reprioritizeImageLodCache(
 export async function getImageBlobUrlWithLODResolution(
   content: string,
   displayPixels: number,
+  options?: { exactLevelOnly?: boolean },
 ): Promise<{ url: string; resolvedLevel: number | null } | null> {
   if (!content) return null;
   if (!isImageRef(content)) {
@@ -691,6 +706,10 @@ export async function getImageBlobUrlWithLODResolution(
     };
   }
 
+  if (options?.exactLevelOnly) {
+    const blob = await getBlobByKey(preferredCacheKey);
+    return blob ? { url: cacheBlobUrl(preferredCacheKey, blob), resolvedLevel: lodLevel } : null;
+  }
   const resolved = await resolveStoredBlob(id, lodLevel);
   if (!resolved) return null;
 
@@ -748,16 +767,22 @@ export async function inspectImageStoredLodLevels(
   if (!content || !isImageRef(content)) return null;
 
   const id = getRefId(content);
-  const checks = await Promise.all([
-    getBlobByKey(id).then((blob) => !!blob),
-    ...LOD_LEVELS.map((level) => getBlobByKey(lodKey(id, level)).then((blob) => blob ? level : null)),
-  ]);
-
-  const [hasBase, ...lodHits] = checks;
-  return {
-    hasBase,
-    levels: lodHits.filter((level): level is (typeof LOD_LEVELS)[number] => level !== null),
-  };
+  try {
+    const db = await openDB();
+    return await new Promise<{ hasBase: boolean; levels: number[] }>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const base = store.getKey(id);
+      const variants = LOD_LEVELS.map(level => ({ level, key: store.getKey(lodKey(id, level)) }));
+      tx.oncomplete = () => resolve({
+        hasBase: base.result !== undefined,
+        levels: variants.filter(({ key }) => key.result !== undefined).map(({ level }) => level),
+      });
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch {
+    return { hasBase: false, levels: [] };
+  }
 }
 
 /**
@@ -885,6 +910,7 @@ export async function migrateElementsToImageStore<
 
   const total = imageElements.length;
   if (total === 0) return { elements: result, migratedCount: 0 };
+  let migratedCount = 0;
 
   console.log(
     `[ImageStore] Migrating ${total} images from base64 to ImageStore...`,
@@ -896,8 +922,11 @@ export async function migrateElementsToImageStore<
       batch.map(async ({ el, idx }) => {
         try {
           if (!el.content) return;
-          const ref = await saveImage(el.content, el.id);
+          // Copies of a project share element IDs, but can contain different original images.
+          const ref = await saveImage(el.content);
+          if (!isImageRef(ref)) return;
           result[idx] = { ...el, content: ref };
+          migratedCount++;
         } catch (err) {
           console.warn(`[ImageStore] Failed to migrate image ${el.id}:`, err);
         }
@@ -906,8 +935,8 @@ export async function migrateElementsToImageStore<
     onProgress?.(Math.min(i + BATCH_SIZE, total), total);
   }
 
-  console.log(`[ImageStore] Migration complete: ${total} images migrated`);
-  return { elements: result, migratedCount: total };
+  console.log(`[ImageStore] Migration complete: ${migratedCount} of ${total} images migrated`);
+  return { elements: result, migratedCount };
 }
 
 // ── Typed kernel facade ───────────────────────────────────

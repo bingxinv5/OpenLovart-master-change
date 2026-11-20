@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { writeFile, readFile, mkdir, rm } from 'fs/promises';
-import { existsSync } from 'fs';
+import { writeFile, readFile, mkdir, mkdtemp, rm, stat } from 'fs/promises';
 import { join } from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { randomUUID } from 'crypto';
 
 const execFileAsync = promisify(execFile);
 
@@ -23,21 +21,12 @@ const ALLOWED_VIDEO_MIME_TYPES = new Set([
     'application/octet-stream',
 ]);
 
-async function ensureTmpDir() {
-    if (!existsSync(TMP_DIR)) {
-        await mkdir(TMP_DIR, { recursive: true });
-    }
-}
-
 export async function POST(request: NextRequest) {
-    const id = randomUUID().slice(0, 8);
     let requestTmpDir = '';
     let inputPath = '';
     let outputPath = '';
 
     try {
-        await ensureTmpDir();
-
         const formData = await request.formData();
         const file = formData.get('video');
         if (!(file instanceof File)) {
@@ -62,9 +51,9 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        const ext = file.name.split('.').pop()?.toLowerCase() || 'mov';
-        requestTmpDir = join(TMP_DIR, id);
-        await mkdir(requestTmpDir, { recursive: true });
+        const ext = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toLowerCase() || 'mov';
+        await mkdir(TMP_DIR, { recursive: true });
+        requestTmpDir = await mkdtemp(join(TMP_DIR, 'transcode-'));
         inputPath = join(requestTmpDir, `input.${ext}`);
         outputPath = join(requestTmpDir, 'output.mp4');
 
@@ -103,6 +92,9 @@ export async function POST(request: NextRequest) {
             if (stderr) console.log(`[transcode] FFmpeg stderr: ${stderr}`);
         } catch (ffmpegError: unknown) {
             const error = ffmpegError as NodeJS.ErrnoException & { stderr?: string; killed?: boolean; signal?: string };
+            if (error.code === 'ENOENT') {
+                return NextResponse.json({ error: '视频转码服务找不到 FFmpeg，请检查服务进程的 PATH。' }, { status: 503 });
+            }
             const details = error.stderr || error.message;
             console.error('[transcode] FFmpeg failed:', details);
             return NextResponse.json({
@@ -111,16 +103,14 @@ export async function POST(request: NextRequest) {
             }, { status: error.killed || error.signal === 'SIGTERM' ? 504 : 422 });
         }
 
-        // Read output and return as base64 data URL
-        const outputBuffer = await readFile(outputPath);
-
-        if (outputBuffer.byteLength > MAX_OUTPUT_VIDEO_BYTES) {
+        if ((await stat(outputPath)).size > MAX_OUTPUT_VIDEO_BYTES) {
             return NextResponse.json(
                 { error: `转码结果超过 ${(MAX_OUTPUT_VIDEO_BYTES / 1024 / 1024).toFixed(0)}MB 限制` },
                 { status: 413 },
             );
         }
 
+        const outputBuffer = await readFile(outputPath);
         console.log(`[transcode] Output: ${(outputBuffer.length / 1024 / 1024).toFixed(1)} MB`);
 
         // Return as binary response for efficiency

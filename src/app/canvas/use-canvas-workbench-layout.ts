@@ -17,13 +17,7 @@ export interface UseCanvasWorkbenchLayoutParams {
     elements: CanvasElement[];
     setScale: Dispatch<SetStateAction<number>>;
     setPan: Dispatch<SetStateAction<{ x: number; y: number }>>;
-    showChat: boolean;
-    chatPanelMode: 'side' | 'bottom';
-    chatExpanded: boolean;
-    showLayers: boolean;
-    showHistory: boolean;
-    showMedia: boolean;
-    sideDockOffset: number;
+    rightWorkbenchOffset: number;
 }
 
 export function useCanvasWorkbenchLayout({
@@ -31,13 +25,7 @@ export function useCanvasWorkbenchLayout({
     elements,
     setScale,
     setPan,
-    showChat,
-    chatPanelMode,
-    chatExpanded,
-    showLayers,
-    showHistory,
-    showMedia,
-    sideDockOffset,
+    rightWorkbenchOffset,
 }: UseCanvasWorkbenchLayoutParams) {
     const [renderMetrics, setRenderMetrics] = useState<CanvasRenderMetrics | null>(null);
 
@@ -49,13 +37,6 @@ export function useCanvasWorkbenchLayout({
         setRenderMetrics((previous) => areCanvasRenderMetricsEqual(previous, nextMetrics) ? previous : nextMetrics);
     }, [benchmarkMode]);
 
-    const sideChatWidth = showChat && chatPanelMode === 'side'
-        ? (chatExpanded ? 720 : 420)
-        : 0;
-    const rightDockPanelWidth = (showLayers ? 328 : 0) + (showHistory ? 328 : 0) + (showMedia ? 348 : 0);
-    const rightWorkbenchOffset = showLayers || showHistory || showMedia
-        ? sideDockOffset + rightDockPanelWidth
-        : sideChatWidth;
     const benchmarkPanelRightOffset = rightWorkbenchOffset + 16;
 
     const handleZoomIn = useCallback(() => setScale((prev) => zoomCanvasScaleByFactor(prev, CANVAS_ZOOM_IN_FACTOR)), [setScale]);
@@ -94,12 +75,10 @@ export function useCanvasWorkbenchLayout({
     return useMemo(() => ({
         renderMetrics: benchmarkMode ? renderMetrics : null,
         handleRenderMetricsChange,
-        sideChatWidth,
-        rightWorkbenchOffset,
         benchmarkPanelRightOffset,
         handleZoomIn,
         handleZoomOut,
         handleZoomTo,
         handleFitToScreen,
-    }), [benchmarkMode, benchmarkPanelRightOffset, handleFitToScreen, handleRenderMetricsChange, handleZoomIn, handleZoomOut, handleZoomTo, renderMetrics, rightWorkbenchOffset, sideChatWidth]);
+    }), [benchmarkMode, benchmarkPanelRightOffset, handleFitToScreen, handleRenderMetricsChange, handleZoomIn, handleZoomOut, handleZoomTo, renderMetrics]);
 }

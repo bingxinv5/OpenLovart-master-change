@@ -4,9 +4,11 @@ import React from 'react';
 import { Bell } from 'lucide-react';
 import { SignedIn, SignedOut, SignInButton, UserButton, useUser } from '@/lib/mock-clerk';
 import { SettingsCenterContent } from '@/components/lovart/ApiSettingsDialog';
+import { useCanvasCommandActions } from '@/app/canvas/use-canvas-command-actions';
 
 export default function UserPage() {
     const { user } = useUser();
+    const commandActions = useCanvasCommandActions();
 
     return (
         <div className="min-h-screen bg-[#f7f7f8] text-gray-900 font-sans">
@@ -54,7 +56,7 @@ export default function UserPage() {
                                 <h1 className="text-2xl font-bold tracking-tight text-gray-900">账户与设置</h1>
                                 <p className="mt-1 text-sm text-gray-500">这里集中管理接口配置、工作台行为、CDN 缓存目录，以及图片 / 视频生成默认值。</p>
                             </div>
-                            <SettingsCenterContent mode="page" />
+                            <SettingsCenterContent mode="page" commandActions={commandActions} />
                         </div>
                     )}
                     </div>

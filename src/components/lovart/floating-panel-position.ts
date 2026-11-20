@@ -15,8 +15,10 @@ export interface FloatingPanelAnchorRect {
 export interface FloatingPanelScreenPosition {
     left: number;
     top: number;
-    placement: 'above' | 'below';
+    placement: 'above' | 'below' | 'left' | 'right' | 'dock';
 }
+
+export type FloatingPanelSidePlacement = 'either' | 'right-or-dock';
 
 function sanitizeClassPart(value: string) {
     return value.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -89,6 +91,8 @@ export function resolveFloatingPanelScreenPosition({
     margin = 16,
     marginLeft = margin,
     marginTop = margin,
+    sidePlacement,
+    avoidBounds,
 }: {
     anchor: FloatingPanelAnchorRect;
     viewport: CanvasVisualViewport;
@@ -102,6 +106,8 @@ export function resolveFloatingPanelScreenPosition({
     margin?: number;
     marginLeft?: number;
     marginTop?: number;
+    sidePlacement?: FloatingPanelSidePlacement;
+    avoidBounds?: FloatingPanelAnchorRect;
 }): FloatingPanelScreenPosition {
     const visualWidth = Math.max(0, panelWidth) * panelScale;
     const visualHeight = Math.max(0, panelHeight) * panelScale;
@@ -110,6 +116,28 @@ export function resolveFloatingPanelScreenPosition({
     const anchorWidth = Math.max(0, anchor.width) * viewport.scale;
     const anchorHeight = Math.max(0, anchor.height) * viewport.scale;
     const requestedLeft = anchorLeft + anchorWidth / 2 - visualWidth / 2;
+
+    if (sidePlacement && viewportWidth && viewportHeight) {
+        const top = Math.max(marginTop, Math.min(anchorTop, viewportHeight - visualHeight - margin));
+        const anchorRight = anchorLeft + anchorWidth;
+        let right = anchorRight + gap;
+        if (avoidBounds && right < avoidBounds.x + avoidBounds.width && right + visualWidth > avoidBounds.x
+            && top < avoidBounds.y + avoidBounds.height && top + visualHeight > avoidBounds.y) {
+            right = avoidBounds.x + avoidBounds.width + gap;
+        }
+        const anchorVisible = anchorRight > 0 && anchorLeft < viewportWidth
+            && anchorTop + anchorHeight > 0 && anchorTop < viewportHeight;
+        if ((sidePlacement === 'either' || anchorVisible) && right >= marginLeft && right + visualWidth + margin <= viewportWidth) {
+            return { left: right, top, placement: 'right' };
+        }
+        if (sidePlacement === 'right-or-dock') {
+            return { left: Math.max(marginLeft, viewportWidth - visualWidth - margin), top: marginTop, placement: 'dock' };
+        }
+        const left = anchorLeft - gap - visualWidth;
+        if (left >= marginLeft && left + visualWidth + margin <= viewportWidth) {
+            return { left, top, placement: 'left' };
+        }
+    }
 
     const left = Number.isFinite(viewportWidth) && (viewportWidth ?? 0) > 0
         ? Math.max(marginLeft, Math.min(requestedLeft, Math.max(marginLeft, (viewportWidth as number) - visualWidth - margin)))

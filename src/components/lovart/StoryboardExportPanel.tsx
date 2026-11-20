@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Download, LayoutGrid, Loader2, Type, X } from 'lucide-react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Download, Loader2, Trash2, X } from 'lucide-react';
 import type { StoryboardExportOptions, StoryboardExportStyle } from '@/lib/storyboard-export';
 import { getImageBlobUrlWithLOD, isImageRef } from '@/lib/editor-kernel';
 import { deleteStoryboardExportTemplate, listStoryboardExportTemplates, saveStoryboardExportTemplate, type StoryboardExportTemplateEntry } from '@/lib/storyboard-export-presets';
@@ -43,6 +43,36 @@ interface StoryboardExportPanelProps {
   onCancelSubmit?: () => void;
 }
 
+const exportTabs = [
+  { id: 'layout', label: '版式' },
+  { id: 'shots', label: '镜头' },
+] as const;
+
+const layoutFields = [
+  { key: 'columns', label: '列数', min: 1, max: 8 },
+  { key: 'gap', label: '间距（px）', min: 0, max: 120 },
+  { key: 'padding', label: '边距（px）', min: 0, max: 200 },
+] as const;
+
+const shotFields = [
+  { key: 'storyboardShotCode', label: '镜头号', placeholder: 'A01' },
+  { key: 'storyboardDuration', label: '时长', placeholder: '3s' },
+  { key: 'storyboardSceneType', label: '景别', placeholder: '中景' },
+  { key: 'storyboardCameraMove', label: '运镜', placeholder: '固定' },
+  { key: 'storyboardNote', label: '备注', placeholder: '角色抬头' },
+] as const;
+
+const batchFieldsConfig = shotFields.filter(field => field.key !== 'storyboardShotCode');
+const batchNumberFields = [
+  { key: 'startNumber', label: '起始编号', min: 1, max: 9999 },
+  { key: 'digits', label: '位数', min: 2, max: 6 },
+] as const;
+
+const fieldLabel = 'grid min-w-0 content-start gap-1 text-xs text-[var(--canvas-text-secondary)]';
+const fieldInput = 'canvas-settings-input h-8 w-full min-w-0 rounded-lg px-2 text-[13px] outline-none';
+const checkboxLabel = 'inline-flex min-h-8 shrink-0 items-center gap-1.5 text-xs text-[var(--canvas-text-primary)]';
+const checkInput = 'size-3.5 accent-[var(--canvas-active-surface)]';
+
 export function StoryboardExportPanel({
   selectedCount,
   items,
@@ -55,6 +85,12 @@ export function StoryboardExportPanel({
   onLocateItem,
   onCancelSubmit,
 }: StoryboardExportPanelProps) {
+  const id = useId();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const shotEditorRef = useRef<HTMLHeadingElement>(null);
+  const sortRef = useRef<HTMLDetailsElement>(null);
+  const [activeTab, setActiveTab] = useState<typeof exportTabs[number]['id']>('layout');
+  const [editorFocusRequest, setEditorFocusRequest] = useState(0);
   const [options, setOptions] = useState<StoryboardExportOptions>(() => loadStoryboardExportOptions(defaultFileName));
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [draftOrderedItems, setDraftOrderedItems] = useState(items);
@@ -109,7 +145,7 @@ export function StoryboardExportPanel({
     let cancelled = false;
 
     void (async () => {
-      const entries = await Promise.all(orderedItems.map(async (item) => {
+      const entries = await Promise.all(items.map(async (item) => {
         if (!item.content) return [item.id, ''] as const;
         if (isImageRef(item.content)) {
           const url = await getImageBlobUrlWithLOD(item.content, 384);
@@ -126,7 +162,14 @@ export function StoryboardExportPanel({
     return () => {
       cancelled = true;
     };
-  }, [orderedItems]);
+  }, [items]);
+
+  useLayoutEffect(() => {
+    if (editorFocusRequest === 0) return;
+    const heading = shotEditorRef.current;
+    heading?.parentElement?.scrollIntoView({ block: 'nearest' });
+    heading?.focus({ preventScroll: true });
+  }, [editorFocusRequest]);
 
   const updateField = <K extends keyof StoryboardExportOptions>(key: K, value: StoryboardExportOptions[K]) => {
     setOptions((prev) => ({ ...prev, [key]: value }));
@@ -134,19 +177,13 @@ export function StoryboardExportPanel({
 
   const moveItem = (index: number, direction: -1 | 1) => {
     if (options.lockCurrentOrder) return;
-    setDraftOrderedItems(() => {
-      const prev = orderedItems;
-      const targetIndex = index + direction;
-      if (targetIndex < 0 || targetIndex >= prev.length) {
-        return prev;
-      }
-
-      const next = [...prev];
-      const [item] = next.splice(index, 1);
-      next.splice(targetIndex, 0, item);
-      setOrderStatusState({ status: { source: 'manual' }, itemIdsSignature });
-      return next;
-    });
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= orderedItems.length) return;
+    const next = [...orderedItems];
+    const [item] = next.splice(index, 1);
+    next.splice(targetIndex, 0, item);
+    setDraftOrderedItems(next);
+    setOrderStatusState({ status: { source: 'manual' }, itemIdsSignature });
   };
 
   const applyStoryboardShotOrder = () => {
@@ -189,12 +226,6 @@ export function StoryboardExportPanel({
     });
   };
 
-;
-
-;
-
-;
-
   const activeItem = orderedItems.find((item) => item.id === activeItemId) || orderedItems[0] || null;
   const resolvedActiveItemId = activeItem?.id || null;
   const orderStatusMeta = getOrderStatusMeta(orderStatus);
@@ -230,15 +261,12 @@ export function StoryboardExportPanel({
   const pendingCanvasApplyCount = useMemo(() => computePendingCanvasApplyCount(items, orderedItems), [items, orderedItems]);
 
   const updateActiveItemField = (
-    key: 'storyboardShotCode' | 'storyboardSceneType' | 'storyboardCameraMove' | 'storyboardDuration' | 'storyboardNote',
+    key: typeof shotFields[number]['key'],
     value: string,
   ) => {
     if (!activeItem) return;
-    setDraftOrderedItems(() => {
-      const prev = orderedItems;
-      setApplyHint('当前编辑仅用于本次导出；如需写回画布，请点击“应用到画布”。');
-      return prev.map((item) => item.id === activeItem.id ? { ...item, [key]: value } : item);
-    });
+    setDraftOrderedItems(orderedItems.map(item => item.id === activeItem.id ? { ...item, [key]: value } : item));
+    setApplyHint('当前编辑用于本次导出');
   };
 
   const updateBatchField = (key: keyof BatchMetadataFields, value: string) => {
@@ -281,6 +309,13 @@ export function StoryboardExportPanel({
     );
   };
 
+  const openShotEditor = (shotId: string) => {
+    if (sortRef.current) sortRef.current.open = false;
+    setActiveItemId(shotId);
+    setActiveTab('shots');
+    setEditorFocusRequest(count => count + 1);
+  };
+
   const jumpToIssue = (mode: 'first' | 'next') => {
     if (issueItemIds.length === 0) {
       setApplyHint('当前没有待修正的分镜项。');
@@ -295,542 +330,471 @@ export function StoryboardExportPanel({
         : 0;
 
     const nextId = issueItemIds[nextIndex];
-    setActiveItemId(nextId);
+    openShotEditor(nextId);
     onLocateItem?.(nextId);
     setApplyHint(`已跳转到待修正分镜 ${nextIndex + 1} / ${issueItemIds.length}。`);
   };
 
+  const [layoutTab, shotsTab] = exportTabs;
+  const locked = Boolean(options.lockCurrentOrder);
+  const issueIds = new Set(issueItemIds);
+  const batchExampleNumber = Math.max(1, Math.round(batchShotCodeFields.startNumber || 1));
+  const batchExampleDigits = Math.max(2, Math.min(6, Math.round(batchShotCodeFields.digits || 2)));
+  const batchExample = (batchShotCodeFields.prefix || 'A').trim().toUpperCase()
+    + String(batchExampleNumber).padStart(batchExampleDigits, '0');
+  const missingFields = [
+    { label: '镜头号', count: preflightSummary.missingShotCodeCount },
+    { label: '景别', count: preflightSummary.missingSceneTypeCount },
+    { label: '运镜', count: preflightSummary.missingCameraMoveCount },
+    { label: '时长', count: preflightSummary.missingDurationCount },
+  ].filter(field => field.count > 0);
+  const checkLabel = shouldBlockExport
+    ? `${issueItemIds.length} 个镜头待修正`
+    : missingFields.length > 0 ? '可导出 · 有字段未填写' : '导出检查通过';
+  const sortActions = [
+    { label: '按镜头号排序', run: applyStoryboardShotOrder },
+    { label: '恢复选择顺序', run: restoreSelectionOrder },
+    { label: '补齐缺失镜头号', run: handleAutofillMissingShotCodes },
+  ];
+  const closeSortMenu = (restoreFocus = false) => {
+    const menu = sortRef.current;
+    if (!menu?.open) return;
+    menu.open = false;
+    if (restoreFocus) menu.querySelector('summary')?.focus();
+  };
+  const changeTab = (tab: typeof activeTab) => {
+    if (tab === activeTab) return;
+    closeSortMenu();
+    setActiveTab(tab);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  };
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    let tab: typeof activeTab;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        tab = activeTab === 'layout' ? 'shots' : 'layout';
+        break;
+      case 'Home':
+        tab = 'layout';
+        break;
+      case 'End':
+        tab = 'shots';
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    changeTab(tab);
+    event.currentTarget.querySelector<HTMLButtonElement>(`[data-export-tab="${tab}"]`)?.focus();
+  };
+
   return (
     <div
-      className="absolute right-4 top-20 bottom-4 z-[130] flex w-[360px] flex-col overflow-hidden workbench-panel-elevated rounded-[20px]"
-      onMouseDown={(e) => e.stopPropagation()}
+      aria-labelledby={`${id}-title`}
+      role="region"
+      data-testid="storyboard-export-panel"
+      className="canvas-storyboard-export-panel canvas-context-glass absolute z-[145] flex flex-col overflow-hidden"
+      onMouseDown={event => event.stopPropagation()}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        if (sortRef.current?.open) closeSortMenu(true);
+        else if (!isSubmitting) onClose();
+      }}
     >
-      {/* 固定头部 */}
-      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
-        <div>
-          <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-900">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-100 text-sky-600">
-              <LayoutGrid size={15} />
-            </div>
-            <span>分镜表合成导出</span>
-          </div>
-          <p className="mt-1.5 text-xs leading-5 text-slate-500">
-            将当前选中的 {selectedCount} 张图片合成为一张分镜表，并直接导出为 PNG。
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-xl p-2 text-slate-400 hover:bg-slate-50 hover:text-slate-600 transition-all"
-          title="关闭"
-        >
-          <X size={14} />
-        </button>
-      </div>
-
-      {/* 可滚动主体 */}
-      <div className="flex-1 overflow-y-auto px-5 py-4">
-      <div className="grid grid-cols-3 gap-2.5">
-        <label className="rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">列数</div>
-          <input type="number" min={1} max={8} value={options.columns} onChange={(e) => updateField('columns', Number(e.target.value))} className="mt-1.5 w-full bg-transparent text-[15px] font-semibold text-slate-800 outline-none tabular-nums" />
-        </label>
-        <label className="rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">间距</div>
-          <input type="number" min={0} max={120} value={options.gap} onChange={(e) => updateField('gap', Number(e.target.value))} className="mt-1.5 w-full bg-transparent text-[15px] font-semibold text-slate-800 outline-none tabular-nums" />
-        </label>
-        <label className="rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">边距</div>
-          <input type="number" min={0} max={200} value={options.padding} onChange={(e) => updateField('padding', Number(e.target.value))} className="mt-1.5 w-full bg-transparent text-[15px] font-semibold text-slate-800 outline-none tabular-nums" />
-        </label>
-      </div>
-
-      <div className="mt-3 grid grid-cols-2 gap-2.5">
-        <label className="rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-2.5">
-          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">背景色</div>
-          <input type="color" value={options.backgroundColor} onChange={(e) => updateField('backgroundColor', e.target.value)} className="h-8 w-full cursor-pointer rounded-lg border border-slate-200/60 bg-white p-0.5" />
-        </label>
-        <label className="rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-2.5">
-          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">文字色</div>
-          <input type="color" value={options.textColor} onChange={(e) => updateField('textColor', e.target.value)} className="h-8 w-full cursor-pointer rounded-lg border border-slate-200/60 bg-white p-0.5" />
-        </label>
-      </div>
-
-      <label className="mt-3 block rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 to-white px-3 py-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-sky-700">
-          <span>导出文件名</span>
-          <span className="text-sky-500">可手动覆盖</span>
-        </div>
-        <input
-          type="text"
-          value={options.suggestedFileName || ''}
-          onChange={(e) => updateField('suggestedFileName', e.target.value)}
-          placeholder="例如：镜头A 分镜表 6张"
-          className="w-full rounded-xl border border-sky-200 bg-white px-3 py-2 text-sm font-medium text-slate-800 outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100 placeholder:text-sky-300"
-        />
-      </label>
-
-      <div className="mt-3 rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50/80 to-white p-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-violet-700">
-          <span>导出页眉信息</span>
-          <span className="text-violet-500">项目名 / 日期 / 说明</span>
-        </div>
-        <label className="flex items-center gap-2 text-sm text-violet-800">
-          <input
-            type="checkbox"
-            checked={options.showHeader ?? false}
-            onChange={(e) => {
-              const checked = e.target.checked;
-              updateField('showHeader', checked);
-              if (checked && !(options.headerTitle || '').trim()) {
-                updateField('headerTitle', options.suggestedFileName || '分镜表');
-              }
-            }}
-            className="h-4 w-4 rounded border-violet-300 text-violet-600 focus:ring-violet-500"
-          />
-          <span>导出图顶部显示页眉</span>
-        </label>
-        {(options.showHeader ?? false) && (
-          <div className="mt-3 grid gap-2">
-            <label className="rounded-xl border border-violet-200 bg-white px-3 py-2">
-              <div className="text-[10px] font-medium text-violet-500">页眉标题</div>
-              <input
-                type="text"
-                value={options.headerTitle || ''}
-                onChange={(e) => updateField('headerTitle', e.target.value)}
-                placeholder="例如：项目 A 分镜表"
-                className="mt-1 w-full bg-transparent text-sm font-medium text-slate-800 outline-none placeholder:text-violet-300"
-              />
-            </label>
-            <label className="rounded-xl border border-violet-200 bg-white px-3 py-2">
-              <div className="text-[10px] font-medium text-violet-500">页眉副标题</div>
-              <input
-                type="text"
-                value={options.headerSubtitle || ''}
-                onChange={(e) => updateField('headerSubtitle', e.target.value)}
-                placeholder="例如：2026-03-12 · 第一版审片"
-                className="mt-1 w-full bg-transparent text-sm font-medium text-slate-800 outline-none placeholder:text-violet-300"
-              />
-            </label>
-            <div className="rounded-xl border border-violet-100 bg-violet-50/70 px-3 py-2 text-[11px] text-violet-700">
-              页眉会显示在导出图顶部，适合补充项目名、日期或版本说明。
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="mt-3 rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50/80 to-white p-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-sky-700">
-          <span>导出模板预设</span>
-          <span className="text-sky-500">保存常用参数组合</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={templateName}
-            onChange={(e) => setTemplateName(e.target.value)}
-            placeholder="例如：白底三列图文版"
-            className="h-9 flex-1 rounded-xl border border-sky-200 bg-white px-3 text-sm font-medium text-slate-800 outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100 placeholder:text-sky-300"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              const next = saveStoryboardExportTemplate(templateName || '导出模板', options);
-              setTemplates(next);
-              setTemplateHint('已保存导出模板');
-              setTemplateName('');
-            }}
-            className="rounded-xl border border-sky-200 bg-white px-3 py-2 text-[11px] font-medium text-sky-700 hover:bg-sky-50"
-          >
-            保存模板
+      <header className="flex min-h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--divider)] px-3 py-1.5">
+        <h2 id={`${id}-title`} className="text-sm font-semibold">分镜表导出</h2>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-xs tabular-nums text-[var(--canvas-text-secondary)]">{selectedCount} 张 · PNG</span>
+          <button type="button" onClick={onClose} className="canvas-context-icon-action" aria-label="关闭" title="关闭">
+            <X size={14} />
           </button>
         </div>
-        {templateHint && (
-          <div className="mt-2 text-[11px] text-sky-600">{templateHint}</div>
-        )}
-        {templates.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTemplateFilter('all')}
-              className={`rounded-full border px-2.5 py-1 text-[10px] font-medium transition-colors ${templateFilter === 'all' ? 'border-sky-200 bg-sky-100 text-sky-700' : 'border-sky-100 bg-white text-sky-600 hover:bg-sky-50'}`}
-            >
-              全部 · {templates.length}
-            </button>
-            {exportStyleOptions.map((style) => (
-              <button
-                key={style.id}
-                type="button"
-                onClick={() => setTemplateFilter(style.id)}
-                className={`rounded-full border px-2.5 py-1 text-[10px] font-medium transition-colors ${templateFilter === style.id ? 'border-sky-200 bg-sky-100 text-sky-700' : 'border-sky-100 bg-white text-sky-600 hover:bg-sky-50'}`}
-              >
-                {style.label} · {templateCountsByStyle[style.id]}
-              </button>
+      </header>
+      <div className="flex min-h-[38px] shrink-0 items-center gap-1 border-b border-[var(--divider)] px-3 py-1" role="tablist" aria-label="分镜表" onKeyDown={handleTabKeyDown}>
+        {exportTabs.map(tab => (
+          <button
+            key={tab.id}
+            type="button"
+            id={`${id}-tab-${tab.id}`}
+            data-export-tab={tab.id}
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls={`${id}-page-${tab.id}`}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            onClick={() => changeTab(tab.id)}
+            className="canvas-context-quiet-action min-w-14 !text-xs aria-selected:bg-[var(--canvas-hover-strong)] aria-selected:font-semibold aria-selected:text-[var(--canvas-text-primary)]"
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div ref={bodyRef} className="canvas-context-popover-body flex-1 overflow-x-hidden p-3" data-testid="storyboard-export-body">
+        <section
+          id={`${id}-page-${layoutTab.id}`}
+          role="tabpanel"
+          aria-labelledby={`${id}-tab-${layoutTab.id}`}
+          hidden={activeTab !== layoutTab.id}
+          className="space-y-3"
+        >
+          <StoryboardExportPreviewSection
+            options={options}
+            orderedItems={orderedItems}
+            previewUrls={previewUrls}
+            resolvedActiveItemId={resolvedActiveItemId}
+            validationById={validationById}
+            onActiveItemChange={openShotEditor}
+          />
+          <div className="space-y-1">
+            <h3 id={`${id}-style`} className="text-xs font-semibold">导出风格</h3>
+            <div role="group" aria-labelledby={`${id}-style`} className="grid grid-cols-3 gap-0.5 rounded-lg border border-[var(--canvas-border)] p-0.5">
+              {exportStyleOptions.map(style => (
+                <button
+                  key={style.id}
+                  type="button"
+                  aria-pressed={(options.exportStyle ?? 'classic') === style.id}
+                  title={style.description}
+                  onClick={() => updateField('exportStyle', style.id)}
+                  className="canvas-context-quiet-action whitespace-nowrap !px-1 !text-xs aria-pressed:font-semibold"
+                >
+                  {style.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {layoutFields.map(({ key, label, min, max }) => (
+              <label key={key} className={fieldLabel}>
+                {label}
+                <input type="number" min={min} max={max} value={options[key]} onChange={event => updateField(key, Number(event.target.value))} className={`${fieldInput} tabular-nums`} />
+              </label>
             ))}
           </div>
-        )}
-        {templates.length > 0 && (
-          <div className="mt-3 rounded-xl border border-sky-100 bg-white/80 p-2">
-            {groupedTemplates.length > 0 ? (
-              <div className="space-y-2">
-                {groupedTemplates.map((group) => (
-                  <div key={group.style.id} className="rounded-xl border border-sky-100 bg-sky-50/40 p-2">
-                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-sky-700">
-                      <span>{group.style.label}</span>
-                      <span className="text-sky-500">{group.templates.length} 个</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {group.templates.map((template) => (
-                        <div key={template.id} className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOptions((prev) => ({
-                                ...prev,
-                                ...template.value,
-                                suggestedFileName: prev.suggestedFileName,
-                              }));
-                              setTemplateHint(`已载入模板：${template.name}`);
-                            }}
-                            className="min-w-0 flex-1 text-left"
-                          >
-                            <div className="truncate text-[11px] font-medium text-sky-800 hover:text-sky-900">{template.name}</div>
-                            <div className="mt-0.5 text-[10px] text-slate-500">{getTemplateSummary(template)}</div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = deleteStoryboardExportTemplate(template.id);
-                              setTemplates(next);
-                              setTemplateHint(`已删除模板：${template.name}`);
-                            }}
-                            className="text-[11px] text-sky-500 hover:text-red-500"
-                          >
-                            删除
-                          </button>
-                        </div>
-                      ))}
-                    </div>
+          <div className="flex items-end gap-2.5">
+            <label className={`${fieldLabel} flex-1`}>
+              文案模式
+              <select className={fieldInput} value={options.captionMode} onChange={event => updateField('captionMode', event.target.value as StoryboardExportOptions['captionMode'])}>
+                {captionOptions.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </select>
+            </label>
+            <label className={checkboxLabel}>
+              <input type="checkbox" className={checkInput} checked={options.showNumbers} onChange={event => updateField('showNumbers', event.target.checked)} />
+              显示序号
+            </label>
+          </div>
+          <label className={fieldLabel}>
+            导出文件名
+            <input
+              type="text"
+              value={options.suggestedFileName || ''}
+              onChange={event => updateField('suggestedFileName', event.target.value)}
+              placeholder={defaultFileName || '分镜表'}
+              className={fieldInput}
+            />
+          </label>
+
+          <div>
+            <details className="canvas-storyboard-export-disclosure border-t border-[var(--divider)]">
+              <summary><span>颜色与页眉</span><ChevronDown size={13} aria-hidden="true" /></summary>
+              <div className="space-y-2 pb-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className={fieldLabel}>背景色<input type="color" value={options.backgroundColor} onChange={event => updateField('backgroundColor', event.target.value)} className="canvas-settings-input h-8 w-full cursor-pointer rounded-lg p-1" /></label>
+                  <label className={fieldLabel}>文字色<input type="color" value={options.textColor} onChange={event => updateField('textColor', event.target.value)} className="canvas-settings-input h-8 w-full cursor-pointer rounded-lg p-1" /></label>
+                </div>
+                <label className={checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    className={checkInput}
+                    checked={options.showHeader ?? false}
+                    onChange={event => {
+                      const showHeader = event.target.checked;
+                      setOptions(previous => ({
+                        ...previous,
+                        showHeader,
+                        headerTitle: showHeader && !previous.headerTitle?.trim()
+                          ? previous.suggestedFileName || '分镜表'
+                          : previous.headerTitle,
+                      }));
+                    }}
+                  />
+                  显示页眉
+                </label>
+                {options.showHeader && (
+                  <div className="grid gap-2">
+                    <label className={fieldLabel}>页眉标题<input type="text" value={options.headerTitle || ''} onChange={event => updateField('headerTitle', event.target.value)} className={fieldInput} /></label>
+                    <label className={fieldLabel}>页眉副标题<input type="text" value={options.headerSubtitle || ''} onChange={event => updateField('headerSubtitle', event.target.value)} className={fieldInput} /></label>
                   </div>
+                )}
+              </div>
+            </details>
+            <details className="canvas-storyboard-export-disclosure border-t border-[var(--divider)]">
+              <summary><span>导出模板</span><ChevronDown size={13} aria-hidden="true" /></summary>
+              <div className="space-y-2 pb-1">
+                <form
+                  className="flex items-center gap-2"
+                  onSubmit={event => {
+                    event.preventDefault();
+                    setTemplates(saveStoryboardExportTemplate(templateName || '导出模板', options));
+                    setTemplateHint('已保存导出模板');
+                    setTemplateName('');
+                  }}
+                >
+                  <input type="text" aria-label="模板名称" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="模板名称" className={`${fieldInput} flex-1`} />
+                  <button type="submit" className="canvas-settings-action">保存模板</button>
+                </form>
+                {templateHint && <p role="status" className="text-xs text-[var(--canvas-text-secondary)]">{templateHint}</p>}
+                {templates.length > 0 && (
+                  <>
+                    <label className={fieldLabel}>
+                      按风格筛选
+                      <select className={fieldInput} value={templateFilter} onChange={event => setTemplateFilter(event.target.value as typeof templateFilter)}>
+                        <option value="all">全部风格</option>
+                        {exportStyleOptions.map(style => <option key={style.id} value={style.id}>{style.label}（{templateCountsByStyle[style.id]}）</option>)}
+                      </select>
+                    </label>
+                    {groupedTemplates.length > 0 ? groupedTemplates.map(group => (
+                      <section key={group.style.id}>
+                        <h4 className="py-1 text-xs text-[var(--canvas-text-secondary)]">{group.style.label}</h4>
+                        <div className="divide-y divide-[var(--divider)]">
+                          {group.templates.map(template => (
+                            <div key={template.id} className="flex items-center gap-1 py-1">
+                              <button
+                                type="button"
+                                aria-label={`载入模板 ${template.name}`}
+                                title={template.name}
+                                className="min-w-0 flex-1 rounded-lg px-1.5 py-1 text-left hover:bg-[var(--canvas-hover)]"
+                                onClick={() => {
+                                  const values = Object.fromEntries(Object.entries(template.value).filter(([, value]) => value !== undefined));
+                                  setOptions(previous => ({ ...previous, ...values, suggestedFileName: previous.suggestedFileName }));
+                                  setTemplateHint(`已载入模板 ${template.name}`);
+                                }}
+                              >
+                                <span className="block truncate text-xs font-medium">{template.name}</span>
+                                <span className="block truncate text-[11px] text-[var(--canvas-text-secondary)]">{getTemplateSummary(template)}</span>
+                              </button>
+                              <button
+                                type="button"
+                                title={`删除模板 ${template.name}`}
+                                aria-label={`删除模板 ${template.name}`}
+                                className="canvas-context-icon-action hover:!text-[var(--canvas-danger-text)]"
+                                onClick={() => {
+                                  setTemplates(deleteStoryboardExportTemplate(template.id));
+                                  setTemplateHint(`已删除模板 ${template.name}`);
+                                }}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )) : <p className="text-xs text-[var(--canvas-text-secondary)]">此风格暂无模板</p>}
+                  </>
+                )}
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <section
+          id={`${id}-page-${shotsTab.id}`}
+          role="tabpanel"
+          aria-labelledby={`${id}-tab-${shotsTab.id}`}
+          hidden={activeTab !== shotsTab.id}
+          className="space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <span className="text-xs text-[var(--canvas-text-secondary)]" title={orderStatusMeta.description} aria-live="polite">{orderStatusMeta.badge}</span>
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <label className={checkboxLabel}>
+                <input type="checkbox" className={checkInput} checked={locked} onChange={event => {
+                  updateField('lockCurrentOrder', event.target.checked);
+                  closeSortMenu();
+                }} />
+                锁定排序
+              </label>
+              <details className="canvas-storyboard-export-disclosure relative" ref={sortRef}>
+                <summary
+                  className="rounded-lg bg-[var(--canvas-hover)] !px-2"
+                  aria-disabled={locked}
+                  onClick={event => { if (locked) event.preventDefault(); }}
+                >
+                  <span>排序</span><ChevronDown size={13} aria-hidden="true" />
+                </summary>
+                <div className="absolute right-0 top-full z-10 mt-1 grid w-40 rounded-xl border border-[var(--canvas-border)] bg-[var(--canvas-surface-elevated)] p-1 shadow-md">
+                  {sortActions.map(action => (
+                    <button
+                      key={action.label}
+                      type="button"
+                      disabled={locked}
+                      className="canvas-context-quiet-action !justify-start !text-xs"
+                      onClick={() => {
+                        action.run();
+                        closeSortMenu(true);
+                      }}
+                    >
+                      {action.label}
+                    </button>
+                  ))}
+                </div>
+              </details>
+            </div>
+          </div>
+          <ol className="divide-y divide-[var(--divider)]" aria-label="导出顺序" data-testid="storyboard-export-shot-list">
+            {orderedItems.map((item, index) => {
+              const name = item.displayName || item.annotationTitle || '未命名分镜';
+              return (
+                <li key={item.id} className="flex min-h-11 items-center gap-1 py-1" data-shot-id={item.id}>
+                  <button
+                    type="button"
+                    aria-pressed={resolvedActiveItemId === item.id}
+                    onClick={() => openShotEditor(item.id)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left text-xs hover:bg-[var(--canvas-hover)] aria-pressed:bg-[var(--canvas-hover-strong)]"
+                    title={name}
+                  >
+                    <span className="w-4 shrink-0 tabular-nums text-[var(--canvas-text-secondary)]">{index + 1}</span>
+                    <span className="h-8 w-14 shrink-0 overflow-hidden rounded-md bg-[var(--canvas-hover)]">
+                      {previewUrls[item.id] && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={previewUrls[item.id]} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                      )}
+                    </span>
+                    {item.storyboardShotCode && <span className="max-w-[26%] truncate text-[11px] text-[var(--canvas-text-secondary)]" title={item.storyboardShotCode}>{item.storyboardShotCode}</span>}
+                    <span className="min-w-0 flex-1 truncate">{name}</span>
+                    {issueIds.has(item.id) && <AlertCircle size={13} className="shrink-0 text-[var(--canvas-danger-text)]" aria-label="待修正" />}
+                  </button>
+                  <button type="button" aria-label={`上移 ${name}`} title="上移" className="canvas-context-icon-action disabled:opacity-35" disabled={locked || index === 0} onClick={() => moveItem(index, -1)}><ArrowUp size={14} /></button>
+                  <button type="button" aria-label={`下移 ${name}`} title="下移" className="canvas-context-icon-action disabled:opacity-35" disabled={locked || index === orderedItems.length - 1} onClick={() => moveItem(index, 1)}><ArrowDown size={14} /></button>
+                </li>
+              );
+            })}
+          </ol>
+
+          {activeItem && (
+            <div className="space-y-2">
+              <h3 ref={shotEditorRef} tabIndex={-1} className="break-words text-sm font-semibold" data-testid="storyboard-export-active-shot">
+                {activeItem.displayName || activeItem.annotationTitle || '未命名分镜'}
+              </h3>
+              <div className="grid grid-cols-2 gap-2">
+                {shotFields.map(({ key, label, placeholder }) => {
+                  const value = activeItem[key] || '';
+                  const required = requiresStructuredStoryboardMeta && key !== 'storyboardNote';
+                  const formatError = key === 'storyboardShotCode' ? activeItemValidation?.shotCode
+                    : key === 'storyboardDuration' ? activeItemValidation?.duration : undefined;
+                  const error = formatError || (required && !value.trim() ? `请填写${label}` : undefined);
+                  return (
+                    <div key={key} className={`${fieldLabel}${key === 'storyboardNote' ? ' col-span-2' : ''}`}>
+                      <label htmlFor={`${id}-field-${key}`}>{label}</label>
+                      <input
+                        id={`${id}-field-${key}`}
+                        type="text"
+                        value={value}
+                        onChange={event => updateActiveItemField(key, event.target.value)}
+                        placeholder={placeholder}
+                        aria-required={required}
+                        aria-invalid={!!error}
+                        aria-describedby={error ? `${id}-error-${key}` : undefined}
+                        className={`${fieldInput} aria-invalid:border-[var(--canvas-danger-border)]`}
+                      />
+                      {error && <span id={`${id}-error-${key}`} className="text-[11px] text-[var(--canvas-danger-text)]">{error}</span>}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span role="status" className="text-xs text-[var(--canvas-text-secondary)]">{applyHint || '字段编辑用于本次导出'}</span>
+                {onApplyToCanvas && (
+                  <button
+                    type="button"
+                    disabled={pendingCanvasApplyCount === 0 || invalidItemCount > 0 || isSubmitting}
+                    className="canvas-settings-action shrink-0"
+                    onClick={() => {
+                      onApplyToCanvas(orderedItems);
+                      setApplyHint('已将分镜字段写回画布');
+                    }}
+                  >
+                    应用到画布{pendingCanvasApplyCount > 0 ? `（${pendingCanvasApplyCount}）` : ''}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <details className="canvas-storyboard-export-disclosure border-t border-[var(--divider)]">
+            <summary><span>批量编辑</span><ChevronDown size={13} aria-hidden="true" /></summary>
+            <div className="space-y-3 pb-1">
+              <label className={fieldLabel}>
+                应用方式
+                <select value={batchApplyMode} onChange={event => setBatchApplyMode(event.target.value as BatchApplyMode)} className={fieldInput}>
+                  <option value="empty-only">仅填空缺</option>
+                  <option value="all">覆盖全部</option>
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {batchFieldsConfig.map(({ key, label, placeholder }) => (
+                  <label key={key} className={fieldLabel}>
+                    {label}
+                    <input type="text" value={batchFields[key]} onChange={event => updateBatchField(key, event.target.value)} placeholder={placeholder} className={fieldInput} />
+                  </label>
                 ))}
               </div>
-            ) : (
-              <div className="rounded-lg border border-dashed border-sky-100 bg-sky-50/50 px-3 py-3 text-[11px] text-sky-600">
-                当前筛选下暂无模板，可先保存一个当前风格的模板。
+              <button type="button" disabled={isSubmitting} onClick={applyBatchMetadata} className="canvas-settings-action">应用批量字段</button>
+              <div className="space-y-2 border-t border-[var(--divider)] pt-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <label className={fieldLabel}>前缀<input type="text" value={batchShotCodeFields.prefix} onChange={event => updateBatchShotCodeField('prefix', event.target.value.toUpperCase())} className={fieldInput} /></label>
+                  {batchNumberFields.map(({ key, label, min, max }) => (
+                    <label key={key} className={fieldLabel}>
+                      {label}
+                      <input type="number" min={min} max={max} value={batchShotCodeFields[key]} onChange={event => updateBatchShotCodeField(key, Number(event.target.value))} className={fieldInput} />
+                    </label>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-xs text-[var(--canvas-text-secondary)]">
+                    示例 {batchExample}
+                  </span>
+                  <button type="button" disabled={isSubmitting} onClick={applyBatchShotCodes} className="canvas-settings-action shrink-0">生成镜头号</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </section>
+      </div>
+
+      <footer className="shrink-0 space-y-1 border-t border-[var(--divider)] px-3 pb-2.5 pt-1" data-testid="storyboard-export-footer">
+        {isSubmitting ? (
+          <p role="status" className="flex min-h-7 items-center text-xs text-[var(--canvas-text-secondary)]">{submitStatusText || '正在导出分镜表…'}</p>
+        ) : (
+          <div className="flex items-start gap-1">
+            <details className="canvas-storyboard-export-disclosure min-w-0 flex-1">
+              <summary aria-label={`导出前检查，${checkLabel}`} className={`!min-h-7 ${shouldBlockExport ? 'text-[var(--canvas-danger-text)]' : 'text-[var(--canvas-text-secondary)]'}`}>
+                {shouldBlockExport && <AlertCircle size={13} aria-hidden="true" />}
+                <span className="min-w-0 truncate" role="status">{checkLabel}</span><ChevronDown size={12} aria-hidden="true" />
+              </summary>
+              <div className="space-y-1 pb-1 text-[11px] text-[var(--canvas-text-secondary)]">
+                {missingFields.length > 0 && <p>{missingFields.map(field => `${field.label}缺 ${field.count} 项`).join(' · ')}</p>}
+                {invalidItemCount > 0 && <p className="text-[var(--canvas-danger-text)]">{invalidItemCount} 个镜头的镜头号或时长格式有误</p>}
+                {!shouldBlockExport && missingFields.length === 0 && <p>镜头字段完整</p>}
+              </div>
+            </details>
+            {issueItemIds.length > 0 && (
+              <div className="flex shrink-0 items-center">
+                <button type="button" className="canvas-context-quiet-action" onClick={() => jumpToIssue('first')} aria-label="跳到第一个问题项">定位</button>
+                <button type="button" className="canvas-context-quiet-action" onClick={() => jumpToIssue('next')} aria-label="跳到下一个问题项">下一项</button>
               </div>
             )}
           </div>
         )}
-      </div>
-
-      <div className="mt-3 rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-3">
-        <div className="mb-3 rounded-xl border border-slate-200/60 bg-white/80 p-2">
-          <div className="mb-2 flex items-center gap-1 text-[11px] font-medium text-slate-500">
-            <LayoutGrid size={12} /> 导出风格
-          </div>
-          <div className="grid gap-2">
-            {exportStyleOptions.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => updateField('exportStyle', item.id)}
-                className={`rounded-xl border px-3 py-2 text-left transition-all ${options.exportStyle === item.id ? 'border-sky-200 bg-sky-50 text-sky-700' : 'border-slate-200/60 bg-white text-slate-600 hover:bg-slate-50'}`}
-              >
-                <div className="text-[12px] font-medium">{item.label}</div>
-                <div className="mt-0.5 text-[10px] opacity-75">{item.description}</div>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="mb-2 flex items-center gap-1 text-[11px] font-medium text-slate-500">
-          <Type size={12} /> 文案模式
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          {captionOptions.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => updateField('captionMode', item.id)}
-              className={`rounded-lg border px-2 py-2 text-sm font-medium transition-all ${
-                options.captionMode === item.id
-                  ? 'border-sky-200 bg-sky-50 text-sky-700'
-                  : 'border-slate-200/60 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
-          <input
-            type="checkbox"
-            checked={options.showNumbers}
-            onChange={(e) => updateField('showNumbers', e.target.checked)}
-            className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-          />
-          <span>显示序号角标</span>
-        </label>
-
-        <label className="mt-2 flex items-center gap-2 text-sm text-slate-700">
-          <input
-            type="checkbox"
-            checked={options.lockCurrentOrder ?? false}
-            onChange={(e) => updateField('lockCurrentOrder', e.target.checked)}
-            className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-          />
-          <span>锁定当前排序</span>
-        </label>
-      </div>
-
-      <div className="mt-3 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2 text-xs text-sky-700">
-        <div className="flex flex-wrap items-center gap-2">
-          <span>导出会保持当前排序，并以浏览器保存或下载方式输出 PNG。</span>
-          <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${orderStatusMeta.badgeClassName}`}>
-            {orderStatusMeta.badge}
-          </span>
-          {options.lockCurrentOrder && (
-            <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600">
-              已锁定
-            </span>
-          )}
-        </div>
-        <div className="mt-1 text-[11px] leading-5 text-sky-700/90">
-          {orderStatusMeta.description}
-          {options.lockCurrentOrder ? ' 当前排序已锁定，如需重排请先取消锁定。' : ' 可继续手动调整，也可一键按镜头号排序或补齐缺失编号。'}
-        </div>
-        <div className="mt-1 text-[11px] leading-5 text-sky-600/90">
-          分镜字段编辑默认只作用于本次导出，不会实时改写画布数据。
-        </div>
-      </div>
-
-      <div className="mt-3 rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/80 to-white p-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-emerald-700">
-          <span>批量填写分镜字段</span>
-          <span className="text-emerald-500">快速补齐景别 / 运镜 / 时长 / 备注</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <label className="rounded-xl border border-emerald-100 bg-white px-2.5 py-2">
-            <div className="text-[10px] font-medium text-emerald-500">景别</div>
-            <input type="text" value={batchFields.storyboardSceneType} onChange={(e) => updateBatchField('storyboardSceneType', e.target.value)} placeholder="如：中景" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-          </label>
-          <label className="rounded-xl border border-emerald-100 bg-white px-2.5 py-2">
-            <div className="text-[10px] font-medium text-emerald-500">运镜</div>
-            <input type="text" value={batchFields.storyboardCameraMove} onChange={(e) => updateBatchField('storyboardCameraMove', e.target.value)} placeholder="如：推镜" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-          </label>
-          <label className="rounded-xl border border-emerald-100 bg-white px-2.5 py-2">
-            <div className="text-[10px] font-medium text-emerald-500">时长</div>
-            <input type="text" value={batchFields.storyboardDuration} onChange={(e) => updateBatchField('storyboardDuration', e.target.value)} placeholder="如：3s" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-          </label>
-          <label className="rounded-xl border border-emerald-100 bg-white px-2.5 py-2">
-            <div className="text-[10px] font-medium text-emerald-500">备注</div>
-            <input type="text" value={batchFields.storyboardNote} onChange={(e) => updateBatchField('storyboardNote', e.target.value)} placeholder="如：角色抬头" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-          </label>
-        </div>
-        <div className="mt-3 flex items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-700">
-            <button
-              type="button"
-              onClick={() => setBatchApplyMode('empty-only')}
-              className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${batchApplyMode === 'empty-only' ? 'border-emerald-200 bg-emerald-100 text-emerald-800' : 'border-emerald-100 bg-white text-emerald-600 hover:bg-emerald-50'}`}
-            >
-              仅填空缺
-            </button>
-            <button
-              type="button"
-              onClick={() => setBatchApplyMode('all')}
-              className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${batchApplyMode === 'all' ? 'border-emerald-200 bg-emerald-100 text-emerald-800' : 'border-emerald-100 bg-white text-emerald-600 hover:bg-emerald-50'}`}
-            >
-              覆盖全部
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={applyBatchMetadata}
-            disabled={isSubmitting}
-            className="shrink-0 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            应用批量字段
-          </button>
-        </div>
-      </div>
-
-      <div className="mt-3 rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50/80 to-white p-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-violet-700">
-          <span>批量整理镜头号</span>
-          <span className="text-violet-500">统一前缀、起始编号和位数</span>
-        </div>
-        <div className="grid grid-cols-3 gap-2">
-          <label className="rounded-xl border border-violet-100 bg-white px-2.5 py-2">
-            <div className="text-[10px] font-medium text-violet-500">前缀</div>
-            <input type="text" value={batchShotCodeFields.prefix} onChange={(e) => updateBatchShotCodeField('prefix', e.target.value.toUpperCase())} placeholder="A" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-          </label>
-          <label className="rounded-xl border border-violet-100 bg-white px-2.5 py-2">
-            <div className="text-[10px] font-medium text-violet-500">起始编号</div>
-            <input type="number" min={1} max={9999} value={batchShotCodeFields.startNumber} onChange={(e) => updateBatchShotCodeField('startNumber', Number(e.target.value))} className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-          </label>
-          <label className="rounded-xl border border-violet-100 bg-white px-2.5 py-2">
-            <div className="text-[10px] font-medium text-violet-500">位数</div>
-            <input type="number" min={2} max={6} value={batchShotCodeFields.digits} onChange={(e) => updateBatchShotCodeField('digits', Number(e.target.value))} className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-          </label>
-        </div>
-        <div className="mt-3 flex items-center justify-between gap-3">
-          <div className="text-[11px] text-violet-700/90">
-            示例：{(batchShotCodeFields.prefix || 'A').toUpperCase()}{String(Math.max(1, Math.round(batchShotCodeFields.startNumber || 1))).padStart(Math.max(2, Math.round(batchShotCodeFields.digits || 2)), '0')}
-          </div>
-          <button
-            type="button"
-            onClick={applyBatchShotCodes}
-            disabled={isSubmitting}
-            className="shrink-0 rounded-xl border border-violet-200 bg-white px-3 py-2 text-[11px] font-medium text-violet-700 hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            生成镜头号
-          </button>
-        </div>
-      </div>
-
-      <StoryboardExportPreviewSection
-        options={options}
-        orderedItems={orderedItems}
-        previewUrls={previewUrls}
-        resolvedActiveItemId={resolvedActiveItemId}
-        validationById={validationById}
-        onActiveItemChange={setActiveItemId}
-        onMoveItem={moveItem}
-        onRestoreSelectionOrder={restoreSelectionOrder}
-        onAutofillMissingShotCodes={handleAutofillMissingShotCodes}
-        onApplyStoryboardShotOrder={applyStoryboardShotOrder}
-      />
-
-      {activeItem && (
-        <div className="mt-3 rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/80 to-white p-3 shadow-sm">
-          <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-amber-700">
-            <span>分镜结构化字段</span>
-            <span className="text-amber-500">当前：{activeItem.displayName || activeItem.annotationTitle || '未命名分镜'}</span>
-          </div>
-          {activeItemValidation && (
-            <div className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
-              当前分镜有待修正字段，请先处理后再导出。
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-2">
-            <label className={`rounded-xl border bg-white px-2.5 py-2 ${activeItemValidation?.shotCode ? 'border-rose-200 bg-rose-50/50' : 'border-amber-100'}`}>
-              <div className="text-[10px] font-medium text-amber-500">镜头号</div>
-              <input type="text" value={activeItem.storyboardShotCode || ''} onChange={(e) => updateActiveItemField('storyboardShotCode', e.target.value)} placeholder="如：A01" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-              {activeItemValidation?.shotCode && (
-                <div className="mt-1 text-[10px] leading-4 text-rose-600">{activeItemValidation.shotCode}</div>
-              )}
-            </label>
-            <label className="rounded-xl border border-amber-100 bg-white px-2.5 py-2">
-              <div className="text-[10px] font-medium text-amber-500">景别</div>
-              <input type="text" value={activeItem.storyboardSceneType || ''} onChange={(e) => updateActiveItemField('storyboardSceneType', e.target.value)} placeholder="如：中景" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-            </label>
-            <label className="rounded-xl border border-amber-100 bg-white px-2.5 py-2">
-              <div className="text-[10px] font-medium text-amber-500">运镜</div>
-              <input type="text" value={activeItem.storyboardCameraMove || ''} onChange={(e) => updateActiveItemField('storyboardCameraMove', e.target.value)} placeholder="如：推镜" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-            </label>
-            <label className={`rounded-xl border bg-white px-2.5 py-2 ${activeItemValidation?.duration ? 'border-rose-200 bg-rose-50/50' : 'border-amber-100'}`}>
-              <div className="text-[10px] font-medium text-amber-500">时长</div>
-              <input type="text" value={activeItem.storyboardDuration || ''} onChange={(e) => updateActiveItemField('storyboardDuration', e.target.value)} placeholder="如：3s" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-              {activeItemValidation?.duration && (
-                <div className="mt-1 text-[10px] leading-4 text-rose-600">{activeItemValidation.duration}</div>
-              )}
-            </label>
-            <label className="col-span-2 rounded-xl border border-amber-100 bg-white px-2.5 py-2">
-              <div className="text-[10px] font-medium text-amber-500">备注</div>
-              <input type="text" value={activeItem.storyboardNote || ''} onChange={(e) => updateActiveItemField('storyboardNote', e.target.value)} placeholder="如：角色转身看向镜头" className="mt-1 w-full bg-transparent text-sm text-slate-700 outline-none" />
-            </label>
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-2">
-            <div className="text-[11px] text-amber-700/80">
-              {applyHint || '可先临时编辑导出内容，确认后再选择是否写回画布。'}
-            </div>
-            {onApplyToCanvas && (
-              <button
-                type="button"
-                onClick={() => {
-                  onApplyToCanvas(orderedItems);
-                  setApplyHint('已将当前分镜字段写回画布。');
-                }}
-                disabled={pendingCanvasApplyCount === 0 || invalidItemCount > 0 || isSubmitting}
-                className="shrink-0 rounded-xl border border-amber-200 bg-white px-3 py-2 text-[11px] font-medium text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                应用到画布{pendingCanvasApplyCount > 0 ? ` (${pendingCanvasApplyCount})` : ''}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      <div className={`mt-3 rounded-2xl border px-3 py-3 text-[11px] ${shouldBlockExport ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
-        <div className="mb-2 flex items-center gap-2 font-medium">
-          <AlertCircle size={14} />
-          <span>导出前检查</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl border border-current/15 bg-white/60 px-2.5 py-2">镜头号缺失：{preflightSummary.missingShotCodeCount}</div>
-          <div className="rounded-xl border border-current/15 bg-white/60 px-2.5 py-2">景别缺失：{preflightSummary.missingSceneTypeCount}</div>
-          <div className="rounded-xl border border-current/15 bg-white/60 px-2.5 py-2">运镜缺失：{preflightSummary.missingCameraMoveCount}</div>
-          <div className="rounded-xl border border-current/15 bg-white/60 px-2.5 py-2">时长缺失：{preflightSummary.missingDurationCount}</div>
-        </div>
-        <div className="mt-2 leading-5">
-          {invalidItemCount > 0
-            ? `当前有 ${invalidItemCount} 个分镜存在格式错误，必须修正后才能导出。`
-            : requiresStructuredStoryboardMeta && missingStructuredMetaCount > 0
-              ? '当前使用“分镜字段”文案模式，镜头号 / 景别 / 运镜 / 时长需要补齐后才能导出。'
-              : '当前导出内容已通过基础检查，可以直接导出。'}
-        </div>
-        {!requiresStructuredStoryboardMeta && (preflightSummary.missingShotCodeCount > 0 || preflightSummary.missingSceneTypeCount > 0 || preflightSummary.missingCameraMoveCount > 0 || preflightSummary.missingDurationCount > 0) && (
-          <div className="mt-1 leading-5 opacity-90">
-            当前不是“分镜字段”文案模式，因此缺失字段不会阻断导出，但建议先补齐以便后续归档和复用。
-          </div>
-        )}
-        {issueItemIds.length > 0 && (
-          <div className="mt-3 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => jumpToIssue('first')}
-              className="rounded-xl border border-current/20 bg-white/70 px-3 py-2 font-medium hover:bg-white"
-            >
-              跳到第一个问题项
-            </button>
-            <button
-              type="button"
-              onClick={() => jumpToIssue('next')}
-              className="rounded-xl border border-current/20 bg-white/70 px-3 py-2 font-medium hover:bg-white"
-            >
-              跳到下一个问题项
-            </button>
-            <span className="text-[10px] opacity-80">共 {issueItemIds.length} 个待修正分镜</span>
-          </div>
-        )}
-      </div>
-
-      {invalidItemCount > 0 && (
-        <div className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
-          有 {invalidItemCount} 个分镜的镜头号或时长格式待修正。修正后才可导出。
-        </div>
-      )}
-
-      <div className="mt-3 space-y-2">
-        {isSubmitting && submitStatusText && (
-          <div className="rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2 text-xs text-sky-700">
-            {submitStatusText}
-          </div>
-        )}
-      </div>
-      </div>
-
-      {/* 固定底部 */}
-      <div className="shrink-0 border-t border-slate-100 bg-white/90 px-5 py-3 backdrop-blur-sm">
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose} className="rounded-xl border border-slate-200/60 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-all">{isSubmitting ? '取消任务' : '取消'}</button>
-          <button type="button" onClick={() => onSubmit(options, orderedItems)} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-sky-600 to-sky-700 px-4 py-2 text-sm font-medium text-white shadow-lg shadow-sky-500/20 hover:from-sky-700 hover:to-sky-800 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60 transition-all" disabled={isSubmitting || shouldBlockExport}>
-            {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-            <span>{isSubmitting ? '导出中...' : '导出分镜表'}</span>
+          <button type="button" onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose} className="canvas-settings-action">{isSubmitting ? '取消任务' : '取消'}</button>
+          <button type="button" onClick={() => onSubmit(options, orderedItems)} className="canvas-settings-action canvas-settings-primary" disabled={isSubmitting || shouldBlockExport}>
+            {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+            {isSubmitting ? '导出中…' : '导出分镜表'}
           </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

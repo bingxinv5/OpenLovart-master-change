@@ -31,10 +31,8 @@ type UserLike = {
 
 type NormalizeLoadedImageElements = (
     loadedElements: CanvasElement[],
-    options?: {
-        onProgress?: (elements: CanvasElement[], normalizedIds: string[]) => void;
-    },
-) => Promise<{ elements: CanvasElement[]; normalizedIds: string[] }>;
+    onBatch: (changes: Array<{ original: CanvasElement; updated: CanvasElement }>) => void,
+) => Promise<void>;
 
 function getLoadErrorDetail(error: unknown): string {
     if (error instanceof Error) return error.message;
@@ -92,7 +90,12 @@ export function useCanvasProjectPersistence({
     normalizeLoadedImageElements,
     refreshStorageEstimate,
 }: UseCanvasProjectPersistenceParams) {
-    const [title, setTitle] = useState('未命名');
+    const [title, setTitleState] = useState('未命名');
+    const currentTitleRef = useRef(title);
+    const setTitle = useCallback((value: string) => {
+        currentTitleRef.current = value;
+        setTitleState(value);
+    }, []);
     const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'offline'>('saved');
     const [isLoading, setIsLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -128,7 +131,7 @@ export function useCanvasProjectPersistence({
         } else if (!dirtyTrackerRef.current.isDirty) {
             setSaveStatus('saved');
         }
-    }, [dirtyTrackerRef, isInitializedRef]);
+    }, [dirtyTrackerRef, isInitializedRef, setTitle]);
 
     const saveProject = useCallback(async () => {
         if (loadError) {
@@ -155,19 +158,19 @@ export function useCanvasProjectPersistence({
 
         isSavingRef.current = true;
         const activeProjectId = currentProjectIdRef.current;
+        const saveTitle = currentTitleRef.current;
         const currentElements = Array.from(elementsMapRef.current.values());
         debugLog('Starting save...', { userId: user.id, projectId: activeProjectId, elementsCount: currentElements.length });
 
         try {
             setSaveStatus('saving');
             const saveRevision = dirtyTrackerRef.current.revision;
+            const changes = dirtyTrackerRef.current.getChanges();
             const savedElementIds = currentElements.map((element) => element.id);
-            const derivedThumbnail = await deriveProjectThumbnail(currentElements, uuidv4);
+            const thumbnail = existingThumbnailRef.current ? undefined : await deriveProjectThumbnail(currentElements, uuidv4);
             const nextChunkSummary = buildCanvasChunkManifest(currentElements);
-            const thumbnail = existingThumbnailRef.current ? undefined : derivedThumbnail;
 
             if (activeProjectId) {
-                const changes = dirtyTrackerRef.current.getChanges();
                 const elementMap = new Map(currentElements.map((element) => [element.id, element]));
                 const addedElements = changes.addedIds
                     .map((id) => elementMap.get(id))
@@ -182,7 +185,7 @@ export function useCanvasProjectPersistence({
                 await saveExistingCanvasProject({
                     database,
                     projectId: activeProjectId,
-                    title,
+                    title: saveTitle,
                     thumbnail,
                     elementCount: currentElements.length,
                     addedElements,
@@ -191,21 +194,16 @@ export function useCanvasProjectPersistence({
                     chunkManifest: nextChunkSummary.manifest,
                     chunkStats: nextChunkSummary.stats,
                 });
-
-                if (!dirtyTrackerRef.current.markSavedIfUnchanged(saveRevision, savedElementIds)) {
-                    needsSaveRef.current = true;
-                }
             } else {
                 const newProjectId = uuidv4();
-                const uniqueElements = Array.from(new Map(currentElements.map((item) => [item.id, item])).values());
 
                 await createCanvasProject({
                     database,
                     projectId: newProjectId,
-                    title,
+                    title: saveTitle,
                     thumbnail,
-                    elementCount: uniqueElements.length,
-                    elements: uniqueElements,
+                    elementCount: currentElements.length,
+                    elements: currentElements,
                     chunkManifest: nextChunkSummary.manifest,
                     chunkStats: nextChunkSummary.stats,
                 });
@@ -215,19 +213,23 @@ export function useCanvasProjectPersistence({
                 const nextSearchParams = new URLSearchParams(searchParams.toString());
                 nextSearchParams.set('id', newProjectId);
                 window.history.pushState({}, '', `/canvas?${nextSearchParams.toString()}`);
-
-                if (!dirtyTrackerRef.current.markSavedIfUnchanged(saveRevision, savedElementIds)) {
-                    needsSaveRef.current = true;
-                }
             }
 
-            lastSavedTitleRef.current = title;
-            titleDirtyRef.current = false;
+            if (!dirtyTrackerRef.current.markSavedIfUnchanged(saveRevision, savedElementIds)) {
+                // The committed snapshot becomes the baseline even if an element
+                // was added and then removed while this write was in flight.
+                dirtyTrackerRef.current.markSaved(savedElementIds);
+                dirtyTrackerRef.current.diffAndMark(currentElements, Array.from(elementsMapRef.current.values()));
+                needsSaveRef.current = true;
+            }
+            lastSavedTitleRef.current = saveTitle;
+            titleDirtyRef.current = currentTitleRef.current !== saveTitle;
+            if (titleDirtyRef.current) needsSaveRef.current = true;
 
             debugLog('Save successful!');
-            void syncImageStoreCleanup(currentElements);
+            void syncImageStoreCleanup(Array.from(elementsMapRef.current.values()));
             void refreshStorageEstimate();
-            setSaveStatus('saved');
+            setSaveStatus(needsSaveRef.current ? 'saving' : 'saved');
         } catch (error: unknown) {
             console.warn('Save project issue:', error instanceof Error ? error.message : error);
             setSaveStatus('offline');
@@ -238,7 +240,7 @@ export function useCanvasProjectPersistence({
                 void saveProject();
             }
         }
-    }, [currentProjectIdRef, database, dirtyTrackerRef, elementsMapRef, loadError, refreshStorageEstimate, searchParams, setCurrentProjectId, syncImageStoreCleanup, title, user]);
+    }, [currentProjectIdRef, database, dirtyTrackerRef, elementsMapRef, loadError, refreshStorageEstimate, searchParams, setCurrentProjectId, syncImageStoreCleanup, user]);
 
     useEffect(() => {
         currentProjectIdRef.current = currentProjectId;
@@ -288,10 +290,7 @@ export function useCanvasProjectPersistence({
             });
 
             if (!snapshot) {
-                debugLog('Project not found in database, treating as new project');
-                setIsLoading(false);
-                isInitializedRef.current = true;
-                return;
+                throw new Error('当前浏览器中找不到这个项目');
             }
 
             setTitle(snapshot.header.title);
@@ -352,52 +351,30 @@ export function useCanvasProjectPersistence({
                         ...migrationPendingRef.current,
                         ...imageStoreMigratedIds,
                     ]));
-                    if (migratedCount > 0) {
-                        debugLog(`[Migration] ${migratedCount} images migrated, will persist on next save`);
-                    }
+                    debugLog(`[Migration] ${migratedCount} images migrated, will persist on next save`);
                 }
 
-                void syncImageStoreCleanup(migratedElementsWithMarkers);
-
-                void (async () => {
-                    const { elements: normalizedElements, normalizedIds } =
-                        await normalizeLoadedImageElements(migratedElementsWithMarkers, {
-                            onProgress: (partialElements, partialIds) => {
-                                migrationPendingRef.current = Array.from(new Set([
-                                    ...migrationPendingRef.current,
-                                    ...partialIds,
-                                ]));
-
-                                if (historyInitializedRef.current) {
-                                    for (const id of partialIds) {
-                                        dirtyTrackerRef.current.markModified(id);
-                                    }
-                                }
-
-                                setElements(partialElements);
-                            },
-                        });
-
-                    if (normalizedIds.length > 0) {
-                        migrationPendingRef.current = Array.from(new Set([
-                            ...migrationPendingRef.current,
-                            ...normalizedIds,
-                        ]));
-                        if (historyInitializedRef.current) {
-                            for (const id of normalizedIds) {
-                                dirtyTrackerRef.current.markModified(id);
-                            }
-                        }
-                        setElements(normalizedElements);
-                        debugLog(`[Workbench] Corrected ${normalizedIds.length} legacy image placements on load`);
+                // Reclaim unused blobs only after a save has published their references.
+                void normalizeLoadedImageElements(migratedElementsWithMarkers, changes => {
+                    const updates = new Map<string, { original: CanvasElement; updated: CanvasElement }>();
+                    for (const { original, updated } of changes) {
+                        if (elementsMapRef.current.get(original.id) !== original) continue;
+                        updates.set(original.id, { original, updated });
                     }
-
-                    void syncImageStoreCleanup(normalizedElements);
-                })();
+                    if (!updates.size) return;
+                    if (historyInitializedRef.current) {
+                        for (const id of updates.keys()) dirtyTrackerRef.current.markModified(id);
+                    } else {
+                        migrationPendingRef.current = Array.from(new Set([...migrationPendingRef.current, ...updates.keys()]));
+                    }
+                    setElements(current => current.map(element => {
+                        const change = updates.get(element.id);
+                        return change?.original === element ? change.updated : element;
+                    }));
+                }).catch(error => console.warn('[Workbench] Background image migration failed:', error));
             } else {
                 debugLog('No canvas elements found for this project');
                 setElements([]);
-                void syncImageStoreCleanup([]);
             }
         } catch (error: unknown) {
             console.error('Failed to load project:', error);
@@ -417,13 +394,14 @@ export function useCanvasProjectPersistence({
             }
             setIsLoading(false);
         }
-    }, [clearScheduledSave, database, dirtyTrackerRef, historyInitializedRef, isInitializedRef, migrationPendingRef, normalizeLoadedImageElements, setChunkPreheat, setElements, setPan, setScale, syncImageStoreCleanup, user]);
+    }, [clearScheduledSave, database, dirtyTrackerRef, elementsMapRef, historyInitializedRef, isInitializedRef, migrationPendingRef, normalizeLoadedImageElements, setChunkPreheat, setElements, setPan, setScale, setTitle, user]);
 
     useEffect(() => {
         if (projectId && user && database && !hasLoadedRef.current) {
             hasLoadedRef.current = true;
             void loadProject(projectId);
-        } else if (!projectId) {
+        } else if (!projectId && !hasLoadedRef.current) {
+            hasLoadedRef.current = true;
             setIsLoading(false);
             isInitializedRef.current = true;
             const nameParam = searchParams.get('name');
@@ -441,7 +419,7 @@ export function useCanvasProjectPersistence({
             setInitialPrompt(prompt);
             openChat();
         }
-    }, [database, isInitializedRef, loadProject, openChat, projectId, searchParams, setInitialPrompt, user]);
+    }, [database, isInitializedRef, loadProject, openChat, projectId, searchParams, setInitialPrompt, setTitle, user]);
 
     useEffect(() => {
         if (!isLoading && !loadError && !isInitializedRef.current && hasLoadedRef.current) {

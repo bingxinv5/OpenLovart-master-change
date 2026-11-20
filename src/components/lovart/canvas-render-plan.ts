@@ -1,21 +1,23 @@
 import type { SpatialIndex } from '@/lib/editor-kernel';
 import {
     boundsIntersect,
-    getCanvasConnectorBounds,
     getCanvasElementBounds,
     getCanvasElementCenter,
     type CanvasBounds,
 } from '@/lib/canvas-element-bounds';
 import type { CanvasElement } from './canvas-types';
 import { isCanvasElementOfType } from './canvas-types';
+import { buildCanvasElementIndex, type CanvasElementIndex } from './canvas-element-index';
 
 export interface CanvasRenderPlanInput {
     elements: CanvasElement[];
+    elementIndex?: CanvasElementIndex;
+    residentIds?: ReadonlySet<string>;
     selectedIds: string[];
     pan: { x: number; y: number };
     scale: number;
     viewportSize: { width: number; height: number };
-    spatialIndex?: Pick<SpatialIndex, 'search' | 'size'>;
+    spatialIndex?: Pick<SpatialIndex, 'search' | 'size'> & Partial<Pick<SpatialIndex, 'has'>>;
     isDragging: boolean;
     isPanning: boolean;
     isResizing: boolean;
@@ -37,20 +39,14 @@ function clampValue(value: number, min: number, max: number) {
     return Math.min(max, Math.max(min, value));
 }
 
-function isAlwaysRenderedElement(element: CanvasElement, selectedSet: Set<string>) {
-    return selectedSet.has(element.id) || isCanvasElementOfType(element, 'frame');
-}
-
-function getRenderPlanElementBounds(element: CanvasElement, elementById: Map<string, CanvasElement>) {
-    if (isCanvasElementOfType(element, 'connector')) {
-        return getCanvasConnectorBounds(element, elementById) || getCanvasElementBounds(element);
-    }
-
-    return getCanvasElementBounds(element);
+function isAlwaysRenderedElement(element: CanvasElement, selectedSet: Set<string>, residentIds?: ReadonlySet<string>) {
+    return selectedSet.has(element.id) || (isCanvasElementOfType(element, 'frame') && (!residentIds || residentIds.has(element.id)));
 }
 
 export function buildCanvasRenderPlan({
     elements,
+    elementIndex = buildCanvasElementIndex(elements),
+    residentIds,
     selectedIds,
     pan,
     scale,
@@ -90,39 +86,16 @@ export function buildCanvasRenderPlan({
     const viewportBounds: CanvasBounds = { minX: vpLeft, minY: vpTop, maxX: vpRight, maxY: vpBottom };
 
     const selectedSet = new Set(selectedIds);
-    const elementById = new Map(elements.map((element) => [element.id, element]));
-    let candidateIds: Set<string>;
-
-    if (spatialIndex && spatialIndex.size > 0) {
-        const hits = spatialIndex.search({ minX: vpLeft, minY: vpTop, maxX: vpRight, maxY: vpBottom });
-        candidateIds = new Set(hits);
-        for (const el of elements) {
-            if (el.hidden) continue;
-            if (isAlwaysRenderedElement(el, selectedSet)) {
-                candidateIds.add(el.id);
-                continue;
-            }
-
-            if (isCanvasElementOfType(el, 'connector') && boundsIntersect(getRenderPlanElementBounds(el, elementById), viewportBounds)) {
-                candidateIds.add(el.id);
-            }
-        }
-    } else {
-        candidateIds = new Set<string>();
-        for (const el of elements) {
-            if (el.hidden) continue;
-            if (isAlwaysRenderedElement(el, selectedSet)) {
-                candidateIds.add(el.id);
-                continue;
-            }
-            if (boundsIntersect(getRenderPlanElementBounds(el, elementById), viewportBounds)) {
-                candidateIds.add(el.id);
-            }
-        }
-    }
-
-    const initiallyVisibleCount = candidateIds.size;
-    let visible = elements.filter(el => !el.hidden && candidateIds.has(el.id));
+    const indexedHits = spatialIndex && spatialIndex.size > 0 ? new Set(spatialIndex.search(viewportBounds)) : null;
+    let visible = elements.filter(el => {
+        if (el.hidden) return false;
+        if (isAlwaysRenderedElement(el, selectedSet, residentIds) || indexedHits?.has(el.id)) return true;
+        const connectorBounds = elementIndex.connectorBounds.get(el.id);
+        if (connectorBounds) return boundsIntersect(connectorBounds, viewportBounds);
+        return (!indexedHits || spatialIndex?.has?.(el.id) === false)
+            && boundsIntersect(getCanvasElementBounds(el), viewportBounds);
+    });
+    const culledCount = elements.length - elementIndex.hiddenElementIds.length - visible.length;
 
     let virtualizedCount = 0;
     let deferredCount = 0;
@@ -134,7 +107,7 @@ export function buildCanvasRenderPlan({
         const sortable: CanvasElement[] = [];
 
         for (const el of visible) {
-            if (isAlwaysRenderedElement(el, selectedSet)) {
+            if (isAlwaysRenderedElement(el, selectedSet, residentIds)) {
                 alwaysRender.push(el);
             } else {
                 sortable.push(el);
@@ -142,7 +115,10 @@ export function buildCanvasRenderPlan({
         }
 
         const remaining = maxVisibleElements - alwaysRender.length;
-        if (remaining > 0 && sortable.length > remaining) {
+        if (remaining <= 0) {
+            deferredCount = sortable.length;
+            sortable.length = 0;
+        } else if (sortable.length > remaining) {
             const partitions = new Map<string, CanvasElement[]>();
             for (const el of sortable) {
                 const { x: centerX, y: centerY } = getCanvasElementCenter(el);
@@ -172,27 +148,29 @@ export function buildCanvasRenderPlan({
                 })
                 .sort((a, b) => a.distance - b.distance);
 
+            const screenBounds: CanvasBounds = {
+                minX: -pan.x / scale, minY: -pan.y / scale,
+                maxX: (viewportSize.width - pan.x) / scale, maxY: (viewportSize.height - pan.y) / scale,
+            };
             const nextVisible: CanvasElement[] = [];
-            let consumed = 0;
-            while (consumed < remaining) {
-                let progressed = false;
+            const preload: CanvasElement[] = [];
+            // Keep the partition round-robin within each tier. A preload must never
+            // displace an image that is already on the screen.
+            for (let depth = 0, visited = 0; visited < sortable.length && nextVisible.length < remaining; depth++) {
                 for (const partition of orderedPartitions) {
-                    const candidate = partition.bucket.shift();
-                    if (!candidate) {
-                        continue;
+                    const candidate = partition.bucket[depth];
+                    if (!candidate) continue;
+                    visited++;
+                    const bounds = elementIndex.connectorBounds.get(candidate.id) ?? getCanvasElementBounds(candidate);
+                    if (boundsIntersect(bounds, screenBounds)) {
+                        nextVisible.push(candidate);
+                        if (nextVisible.length === remaining) break;
+                    } else if (preload.length < remaining) {
+                        preload.push(candidate);
                     }
-                    nextVisible.push(candidate);
-                    consumed += 1;
-                    progressed = true;
-                    if (consumed >= remaining) {
-                        break;
-                    }
-                }
-
-                if (!progressed) {
-                    break;
                 }
             }
+            nextVisible.push(...preload.slice(0, remaining - nextVisible.length));
 
             deferredCount = Math.max(0, sortable.length - nextVisible.length);
             sortable.length = 0;
@@ -209,7 +187,7 @@ export function buildCanvasRenderPlan({
 
     return {
         visibleElements: visible,
-        culledCount: Math.max(0, elements.filter(el => !el.hidden).length - initiallyVisibleCount),
+        culledCount,
         virtualizedCount,
         deferredCount,
         maxVisibleElements,

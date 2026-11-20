@@ -69,7 +69,7 @@ export function FloatingToolbar({ activeTool, onToolChange, onAddImage, onAddVid
 
     return (
         <div ref={rootRef} className="pointer-events-none absolute left-3 top-1/2 z-[180] hidden -translate-y-1/2 md:flex xl:left-4">
-            <div className="workbench-panel-elevated pointer-events-auto flex flex-col items-center gap-1 rounded-2xl p-1.5">
+            <div className="canvas-floating-toolbar-surface workbench-panel-elevated pointer-events-auto flex flex-col items-center gap-1 p-1.5">
 
                 <div className="flex flex-col items-center gap-0.5">
                     <div className="relative">
@@ -124,7 +124,7 @@ export function FloatingToolbar({ activeTool, onToolChange, onAddImage, onAddVid
                     </button>
                 </div>
 
-                <div className="h-px w-6 bg-slate-200/80" />
+                <div className="h-px w-6 bg-[var(--divider-strong)]" />
 
                 <div className="flex flex-col items-center gap-0.5">
                     <div className="relative">

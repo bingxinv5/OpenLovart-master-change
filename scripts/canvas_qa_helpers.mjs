@@ -109,7 +109,7 @@ export function createCanvasQaHelpers(page, layersPanel) {
     });
   };
 
-  const previewLayerDropTargets = async (draggedId, parentId) => {
+  const previewLayerDropTargets = async (draggedId, parentId, { dropIntoParent = false } = {}) => {
     const source = page.locator(`[data-testid="layer-drag-${draggedId}"]`).first();
     const parentTarget = page.locator(`[data-testid="layer-nest-target-${parentId}"]`).first();
     const rootTarget = page.locator('[data-testid="layers-root-drop-zone"]');
@@ -123,6 +123,10 @@ export function createCanvasQaHelpers(page, layersPanel) {
     const rootVisible = await rootTarget.isVisible().catch(() => false);
     const hintVisible = await dragHint.isVisible().catch(() => false);
 
+    if (dropIntoParent && parentVisible) {
+      await parentTarget.dispatchEvent('dragover', { dataTransfer });
+      await parentTarget.dispatchEvent('drop', { dataTransfer });
+    }
     await source.dispatchEvent('dragend', { dataTransfer }).catch(() => {});
     await dataTransfer.dispose();
 

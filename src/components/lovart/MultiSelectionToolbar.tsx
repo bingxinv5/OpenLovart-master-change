@@ -55,6 +55,7 @@ function EqualSpacingIcon({ icon }: { icon: 'horizontal' | 'vertical' }) {
 
 export interface MultiSelectionToolbarProps {
     selectedIds: string[];
+    rightWorkbenchOffset: number;
     alignmentActions: MultiSelectionAlignmentAction[];
     distributionActions: MultiSelectionDistributionAction[];
     equalSpacingActions: MultiSelectionEqualSpacingAction[];
@@ -93,6 +94,7 @@ export interface MultiSelectionToolbarProps {
 
 export function MultiSelectionToolbar({
     selectedIds,
+    rightWorkbenchOffset,
     alignmentActions,
     distributionActions,
     equalSpacingActions,
@@ -128,9 +130,15 @@ export function MultiSelectionToolbar({
     onMouseDownCapture,
     onClickCapture,
 }: MultiSelectionToolbarProps) {
+    const dockIsVisible = rightWorkbenchOffset > 0;
     return (
         <div
-            className="absolute left-1/2 top-4 z-50 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-gray-200 bg-white p-1.5 shadow-lg"
+            className={`canvas-multi-selection-toolbar absolute left-1/2 top-4 z-50 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-gray-200 bg-white p-1.5 shadow-lg ${dockIsVisible ? 'canvas-multi-selection-docked' : ''}`}
+            style={dockIsVisible ? {
+                top: 'var(--canvas-side-panel-top)',
+                left: `calc((100% - ${rightWorkbenchOffset}px) / 2)`,
+                maxWidth: `calc(100% - ${rightWorkbenchOffset + 32}px)`,
+            } : undefined}
             onPointerDownCapture={onPointerDownCapture}
             onMouseDownCapture={onMouseDownCapture}
             onClickCapture={onClickCapture}

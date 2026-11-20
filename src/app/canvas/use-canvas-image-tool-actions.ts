@@ -11,7 +11,6 @@ import { cropImageBlob, type CropImageOptions } from '@/lib/image-crop';
 import { splitImageBlobIntoFrames, type StoryboardSplitFrame, type StoryboardSplitOptions } from '@/lib/storyboard-split';
 import { upscaleImageBlob, type UpscaleModelId } from '@/lib/upscale-api';
 import { isWorkerCancelledError } from '@/lib/image-worker-bridge';
-import type { WorkbenchSettings } from '@/lib/workbench-settings';
 import type { ResolveImageDisplayMetricsOptions } from './canvas-image-assets';
 import type { CanvasToastType } from './canvas-feedback';
 import { createSingleImageToolResultElement } from './image-tool-result';
@@ -49,7 +48,6 @@ interface UseCanvasImageToolActionsOptions {
     panRef: MutableRefObject<{ x: number; y: number }>;
     setElements: Dispatch<SetStateAction<CanvasElement[]>>;
     setGeneratorSubmittingMap: Dispatch<SetStateAction<Record<string, boolean>>>;
-    workbenchSettings: WorkbenchSettings;
     resolveElementReferenceImages: (element: CanvasElement) => Promise<string[]>;
     finalizeAiEditedImageElement: (
         elementId: string,
@@ -108,7 +106,6 @@ export function useCanvasImageToolActions({
     panRef,
     setElements,
     setGeneratorSubmittingMap,
-    workbenchSettings,
     resolveElementReferenceImages,
     finalizeAiEditedImageElement,
     failGenerationTask,

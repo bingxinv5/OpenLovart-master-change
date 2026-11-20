@@ -26,8 +26,11 @@ async function readCanvasState(canvas) {
     panY: Number(node.getAttribute('data-pan-y') || 0),
     visualPanX: Number(node.getAttribute('data-visual-pan-x') || 0),
     visualPanY: Number(node.getAttribute('data-visual-pan-y') || 0),
+    renderPanX: Number(node.getAttribute('data-render-pan-x') ?? node.getAttribute('data-pan-x')),
+    renderPanY: Number(node.getAttribute('data-render-pan-y') ?? node.getAttribute('data-pan-y')),
     total: Number(node.getAttribute('data-total-elements') || 0),
     visible: Number(node.getAttribute('data-visible-elements') || 0),
+    viewportMargin: Number(node.getAttribute('data-viewport-margin') || 0),
     overview: Number(node.getAttribute('data-overview-elements') || 0),
     renderMode: node.getAttribute('data-pan-render-mode') || 'unknown',
     isPanning: node.getAttribute('data-is-panning') === 'true',
@@ -167,9 +170,14 @@ async function runTimedMiddleDrag(page, canvas, direction = 1) {
     visualDistance: Math.round((beforeRelease.visualPanX - before.visualPanX) * 100) / 100,
     endpointError: Math.round(Math.hypot(after.panX - after.visualPanX, after.panY - after.visualPanY) * 100) / 100,
     officialCommitCount: sampleState.commitCount,
+    heldFormalPosition: before.panX === beforeRelease.panX && before.panY === beforeRelease.panY,
     modeDuringDrag,
     overviewDuringDrag,
     overviewCoversViewport,
+    detailedViewportCovered: modeDuringDrag !== 'detailed' || Math.max(
+      Math.abs(beforeRelease.visualPanX - beforeRelease.renderPanX),
+      Math.abs(beforeRelease.visualPanY - beforeRelease.renderPanY),
+    ) <= beforeRelease.viewportMargin * beforeRelease.scale + 2,
   };
 }
 
@@ -329,7 +337,9 @@ try {
     && report.scales.every((entry) => entry.runs.every((run) => (
       Math.abs(Math.abs(run.visualDistance) - Math.abs(run.requestedDistance)) <= 2
       && run.endpointError <= 2
-      && run.officialCommitCount <= 8
+      && run.detailedViewportCovered
+      && run.heldFormalPosition
+      && run.officialCommitCount <= 2
     )))
     && report.scales
       .filter((entry) => entry.targetScale <= 0.3)

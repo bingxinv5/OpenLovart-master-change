@@ -30,6 +30,20 @@ function buildDefaultPlan(overrides: Partial<Parameters<typeof buildCanvasRender
 }
 
 describe('buildCanvasRenderPlan', () => {
+    it('mounts an approaching chunk without mounting its offscreen frames', () => {
+        const elements = [
+            makeElement('resident-frame', { type: 'frame', x: 9000 }),
+            makeElement('entering-frame', { type: 'frame', x: 300 }),
+            makeElement('child', { x: 350, parentFrameId: 'entering-frame' }),
+            makeElement('another-frame', { type: 'frame', x: 14000 }),
+        ];
+        const plan = buildDefaultPlan({
+            elements,
+            residentIds: new Set(['resident-frame']),
+            spatialIndex: { size: 1, search: () => [], has: id => id === 'resident-frame' },
+        });
+        expect(plan.visibleElements.map(el => el.id)).toEqual(['resident-frame', 'entering-frame', 'child']);
+    });
     it('uses a non-virtualized fallback when viewport dimensions are not ready', () => {
         const result = buildDefaultPlan({
             viewportSize: { width: 0, height: 0 },
@@ -119,6 +133,19 @@ describe('buildCanvasRenderPlan', () => {
         expect(result.culledCount).toBe(1);
     });
 
+    it('excludes hidden and stale index hits from the culling metrics', () => {
+        const result = buildDefaultPlan({
+            elements: [
+                makeElement('visible'),
+                makeElement('hidden', { hidden: true }),
+                makeElement('outside', { x: 5000 }),
+            ],
+            spatialIndex: { size: 4, search: () => ['visible', 'hidden', 'previous-chunk'] },
+        });
+        expect(result.visibleElements.map(el => el.id)).toEqual(['visible']);
+        expect(result.culledCount).toBe(1);
+    });
+
     it('uses image fallback dimensions when culling legacy images without size', () => {
         const result = buildDefaultPlan({
             elements: [
@@ -163,5 +190,29 @@ describe('buildCanvasRenderPlan', () => {
         });
 
         expect(dragging.maxVisibleElements).toBeLessThan(idle.maxVisibleElements);
+    });
+
+    it('fills the actual viewport before spending its node budget in the preload margin', () => {
+        const inside = Array.from({ length: 115 }, (_, i) => makeElement('inside-' + i, { x: 420, y: 410 }));
+        const edge = makeElement('partial', { x: 985, y: 460 });
+        const margin = Array.from({ length: 190 }, (_, i) => makeElement('margin-' + i, { x: 1100, y: i * 4 }));
+        const result = buildDefaultPlan({ elements: [...margin, ...inside, edge] });
+        const ids = new Set(result.visibleElements.map(el => el.id));
+        expect([...inside, edge].every(el => ids.has(el.id))).toBe(true);
+        expect(ids.size).toBe(result.maxVisibleElements);
+        expect(result.deferredCount).toBe(inside.length + margin.length + 1 - ids.size);
+    });
+
+    it('defers ordinary nodes when the selection and frames already fill the budget', () => {
+        const cap = buildDefaultPlan().maxVisibleElements;
+        const selected = Array.from({ length: cap }, (_, i) => makeElement('selected-' + i));
+        const frame = makeElement('frame', { type: 'frame' });
+        const result = buildDefaultPlan({
+            elements: [...selected, frame, makeElement('extra')],
+            selectedIds: selected.map(el => el.id),
+        });
+        expect(result.visibleElements).toEqual([...selected, frame]);
+        expect(result.deferredCount).toBe(1);
+        expect(result.virtualizedCount).toBe(1);
     });
 });

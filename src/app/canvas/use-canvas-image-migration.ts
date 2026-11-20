@@ -64,32 +64,18 @@ export function useCanvasImageMigration({
 
     const normalizeLoadedImageElements = useCallback(async (
         loadedElements: CanvasElement[],
-        options?: {
-            onProgress?: (elements: CanvasElement[], normalizedIds: string[]) => void;
-        },
+        onBatch: (changes: Array<{ original: CanvasElement; updated: CanvasElement }>) => void,
     ) => {
-        const normalizedIds: string[] = [];
-
         const viewport = getViewportBounds(scale, pan);
         const prioritizedElements = loadedElements
-            .map((element, index) => ({
-                element,
-                index,
-                priority: element.type === 'image' ? getElementViewportPriority(element, viewport) : Number.MAX_SAFE_INTEGER,
-            }))
+            .filter(element => element.type === 'image' && element.content)
+            .map(element => ({ element, priority: getElementViewportPriority(element, viewport) }))
             .sort((a, b) => a.priority - b.priority);
-
-        const normalizedElements = [...loadedElements];
 
         for (let start = 0; start < prioritizedElements.length; start += BACKGROUND_IMAGE_FIX_BATCH_SIZE) {
             const batch = prioritizedElements.slice(start, start + BACKGROUND_IMAGE_FIX_BATCH_SIZE);
-            const batchNormalizedIds: string[] = [];
-
-            const batchResults = await mapWithConcurrency(batch, BACKGROUND_IMAGE_FIX_CONCURRENCY, async ({ element, index }) => {
-                if (element.type !== 'image' || !element.content) {
-                    return { index, element, changed: false };
-                }
-
+            const results = await mapWithConcurrency(batch, BACKGROUND_IMAGE_FIX_CONCURRENCY, async ({ element }) => {
+                if (!element.content) return null;
                 const originalContent = element.content;
                 const hasCurrentLegacyMigration = hasCurrentCanvasLegacyMigration(element);
                 let loadBlob: Blob | null = null;
@@ -108,85 +94,33 @@ export function useCanvasImageMigration({
                     imageSurface: element.imageSurface || workbenchSettings.defaultImageSurface,
                 };
 
-                const isLegacyPresentation = !hasCurrentLegacyMigration && (!element.imageFit || !element.imageSurface);
-                const shouldMeasure = isLegacyPresentation;
-                const hasLocalizedContent = localizedContent !== originalContent;
-
-                if (!shouldMeasure) {
-                    const changed = hasLocalizedContent || nextElement.imageFit !== element.imageFit || nextElement.imageSurface !== element.imageSurface;
-                    if (changed) {
-                        normalizedIds.push(element.id);
-                        batchNormalizedIds.push(element.id);
+                const needsMetrics = !hasCurrentLegacyMigration && (!element.imageFit || !element.imageSurface);
+                if (needsMetrics) {
+                    const metrics = await resolveImageDisplayMetrics(localizedContent, 'load-legacy', {
+                        maxWidth: element.width || 400,
+                        maxHeight: element.height || 400,
+                        anchor: { x: element.x, y: element.y, width: element.width || 400, height: element.height || 400 },
+                    }, loadBlob);
+                    if (metrics) {
+                        nextElement.width = metrics.width;
+                        nextElement.height = metrics.height;
+                        nextElement.x = metrics.x ?? element.x;
+                        nextElement.y = metrics.y ?? element.y;
                     }
-                    return { index, element: changed ? markCanvasLegacyMigrationApplied(nextElement) : nextElement, changed };
                 }
-
-                const metrics = await resolveImageDisplayMetrics(localizedContent, 'load-legacy', {
-                    maxWidth: element.width || 400,
-                    maxHeight: element.height || 400,
-                    anchor: {
-                        x: element.x,
-                        y: element.y,
-                        width: element.width || 400,
-                        height: element.height || 400,
-                    },
-                }, loadBlob);
-
-                if (!metrics) {
-                    const changed = hasLocalizedContent || nextElement.imageFit !== element.imageFit || nextElement.imageSurface !== element.imageSurface;
-                    if (changed) {
-                        normalizedIds.push(element.id);
-                        batchNormalizedIds.push(element.id);
-                    }
-                    return { index, element: changed ? markCanvasLegacyMigrationApplied(nextElement) : nextElement, changed };
-                }
-
-                const hasVisualChange =
-                    nextElement.width !== metrics.width ||
-                    nextElement.height !== metrics.height ||
-                    nextElement.x !== metrics.x ||
-                    nextElement.y !== metrics.y ||
-                    hasLocalizedContent ||
-                    nextElement.imageFit !== element.imageFit ||
-                    nextElement.imageSurface !== element.imageSurface;
-
-                if (hasVisualChange) {
-                    normalizedIds.push(element.id);
-                    batchNormalizedIds.push(element.id);
-                }
-
-                const normalizedElement: CanvasElement = {
-                    ...nextElement,
-                    width: metrics.width,
-                    height: metrics.height,
-                    x: metrics.x ?? nextElement.x,
-                    y: metrics.y ?? nextElement.y,
-                };
-
-                return {
-                    index,
-                    changed: hasVisualChange,
-                    element: hasVisualChange ? markCanvasLegacyMigrationApplied(normalizedElement) : normalizedElement,
-                };
+                if (nextElement.content === element.content && nextElement.imageFit === element.imageFit
+                    && nextElement.imageSurface === element.imageSurface && nextElement.width === element.width
+                    && nextElement.height === element.height && nextElement.x === element.x && nextElement.y === element.y) return null;
+                return { original: element, updated: markCanvasLegacyMigrationApplied(nextElement) };
             });
-
-            for (const result of batchResults) {
-                normalizedElements[result.index] = result.element;
-            }
-
-            if (batchNormalizedIds.length > 0) {
-                options?.onProgress?.([...normalizedElements], batchNormalizedIds);
-            }
+            const changes = results.filter(change => change !== null);
+            if (changes.length) onBatch(changes);
 
             if (start + BACKGROUND_IMAGE_FIX_BATCH_SIZE < prioritizedElements.length) {
                 await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
             }
         }
 
-        return {
-            elements: normalizedElements,
-            normalizedIds,
-        };
     }, [normalizeGeneratedImageContent, pan, resolveImageDisplayMetrics, scale, workbenchSettings.defaultImageFit, workbenchSettings.defaultImageSurface]);
 
     return {

@@ -188,7 +188,7 @@ export interface MiscDomainPort {
     onCanvasMouseMove?: (canvasX: number, canvasY: number) => void;
     spatialIndex?: SpatialIndex;
     resolvedImageSrcMap?: Record<string, string>;
-    minimapRightOffset?: number;
+    rightWorkbenchOffset?: number;
     canvasTheme?: 'light' | 'dark';
     onRenderMetricsChange?: (metrics: CanvasRenderMetrics) => void;
 }

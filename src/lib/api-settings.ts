@@ -20,6 +20,8 @@ const STORAGE_KEY_PROVIDER = 'lovart_ai_provider';
 const STORAGE_KEY_PROVIDER_SETTINGS = 'lovart_ai_provider_settings';
 const STORAGE_KEY_FEATURE_PROVIDERS = 'lovart_ai_feature_providers';
 const STORAGE_KEY_FEATURE_SETTINGS = 'lovart_ai_feature_settings';
+const STORAGE_KEY_FEATURE_SETTINGS_VERSION = 'lovart_ai_feature_settings_version';
+const FEATURE_SETTINGS_VERSION = '2';
 const STORAGE_KEY_MIGRATION_VERSION = 'lovart_api_settings_migration_version';
 const CURRENT_MIGRATION_VERSION = 'apilio-default-base-url-v1';
 const LEGACY_DEFAULT_AI_BASE_URLS = ['https://api.bltcy.ai', 'https://api.openai.com'];
@@ -346,7 +348,8 @@ function readFeatureProviders(): Record<AiFeatureId, AiProviderId> {
         }
 
         const featureProviders = mergeFeatureProviders(createDefaultFeatureProviders(), parsed as Partial<Record<AiFeatureId, AiProviderId>>);
-        return isLegacyDefaultFeatureProviders(featureProviders) ? createDefaultFeatureProviders() : featureProviders;
+        const legacy = localStorage.getItem(STORAGE_KEY_FEATURE_SETTINGS_VERSION) !== FEATURE_SETTINGS_VERSION;
+        return legacy && isLegacyDefaultFeatureProviders(featureProviders) ? createDefaultFeatureProviders() : featureProviders;
     } catch {
         return createDefaultFeatureProviders();
     }
@@ -379,7 +382,8 @@ function readFeatureSettings(
 
             const record = rawSettings as Record<string, unknown>;
             const providerId = normalizeAiProviderId(record.providerId ?? currentSetting.providerId);
-            if (shouldIgnoreLegacyVideoDefaultSetting(featureId, providerId, record, currentSetting)) {
+            if (localStorage.getItem(STORAGE_KEY_FEATURE_SETTINGS_VERSION) !== FEATURE_SETTINGS_VERSION
+                && shouldIgnoreLegacyVideoDefaultSetting(featureId, providerId, record, currentSetting)) {
                 acc[featureId] = currentSetting;
                 return acc;
             }
@@ -486,6 +490,7 @@ export function saveApiSettings(settings: SaveApiSettingsInput) {
     localStorage.setItem(STORAGE_KEY_PROVIDER_SETTINGS, JSON.stringify(providers));
     localStorage.setItem(STORAGE_KEY_FEATURE_PROVIDERS, JSON.stringify(featureProviders));
     localStorage.setItem(STORAGE_KEY_FEATURE_SETTINGS, JSON.stringify(featureSettings));
+    localStorage.setItem(STORAGE_KEY_FEATURE_SETTINGS_VERSION, FEATURE_SETTINGS_VERSION);
 
     if (providerId === DEFAULT_AI_PROVIDER_ID) {
         if (settings.baseUrl) {
@@ -580,6 +585,7 @@ export function clearApiSettings() {
     localStorage.removeItem(STORAGE_KEY_PROVIDER_SETTINGS);
     localStorage.removeItem(STORAGE_KEY_FEATURE_PROVIDERS);
     localStorage.removeItem(STORAGE_KEY_FEATURE_SETTINGS);
+    localStorage.removeItem(STORAGE_KEY_FEATURE_SETTINGS_VERSION);
     localStorage.setItem(STORAGE_KEY_MIGRATION_VERSION, CURRENT_MIGRATION_VERSION);
     notifyApiSettingsChanged();
 }

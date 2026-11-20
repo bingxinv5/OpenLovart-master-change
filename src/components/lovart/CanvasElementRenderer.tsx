@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { MousePointerClick, Frame, Plus } from 'lucide-react';
 import { getCanvasElementRenderSize } from '@/lib/canvas-element-bounds';
 import type { CanvasConnectorPort, CanvasElement } from './canvas-types';
-import { WorkbenchImage } from './WorkbenchImage';
+import { CanvasImage } from './CanvasImage';
 import { buildStoryboardMetaChips, getStoryboardBadgeMeta, getStoryboardStatus } from './canvas-element-display-utils';
 import {
     ImageGeneratingElementRenderer,
@@ -84,6 +84,7 @@ export interface CanvasElementRendererProps {
     isNewlyCreatedGenerator: boolean;
     isLayerOrderHighlighted: boolean;
     deferImageDetailUpgrade?: boolean;
+    preferDirectPreview?: boolean;
     imageDetailRequestKey?: number;
     dragPreviewOffset?: { dx: number; dy: number } | null;
     zIndex?: number;
@@ -171,7 +172,7 @@ function ReferencePortButton({
                 if (disabled) return;
                 onClick?.(event);
             }}
-            className={`canvas-reference-port-zone pointer-events-auto absolute top-1/2 z-50 flex -translate-y-1/2 items-center justify-center transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 ${sizeClassName} ${positionClassName} ${activeClassName} ${feedbackClassName} ${disabled ? 'cursor-default saturate-75' : 'cursor-crosshair'}`}
+            className={`canvas-reference-port-zone pointer-events-auto absolute top-1/2 z-50 flex -translate-y-1/2 items-center justify-center transition-[opacity,scale] duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 ${sizeClassName} ${positionClassName} ${activeClassName} ${feedbackClassName} ${disabled ? 'cursor-default saturate-75' : 'cursor-crosshair'}`}
             title={isOutputSide ? '创建参考连接' : active ? '接收参考连接' : '创建或接收参考连接'}
         >
             <span
@@ -197,6 +198,7 @@ function ImageElementRenderer({
     shouldPrioritizeImageDetail,
     shouldShowStoryboardBadge,
     deferImageDetailUpgrade,
+    preferDirectPreview,
     imageDetailRequestKey,
 }: {
     el: CanvasElement;
@@ -211,6 +213,7 @@ function ImageElementRenderer({
     shouldPrioritizeImageDetail: boolean;
     shouldShowStoryboardBadge: boolean;
     deferImageDetailUpgrade?: boolean;
+    preferDirectPreview?: boolean;
     imageDetailRequestKey?: number;
 }) {
     if (!el.content) {
@@ -221,7 +224,8 @@ function ImageElementRenderer({
 
     return (
         <>
-            <WorkbenchImage
+            <CanvasImage
+                key={el.content}
                 content={el.content}
                 mimeType={el.mediaMimeType}
                 animationPlayback={shouldPrioritizeImageDetail ? 'auto' : 'preview'}
@@ -232,13 +236,14 @@ function ImageElementRenderer({
                 canvasScale={scale}
                 prioritizeDetail={shouldPrioritizeImageDetail}
                 deferFinalUpgrade={deferImageDetailUpgrade}
+                preferDirectPreview={preferDirectPreview}
                 detailRequestKey={imageDetailRequestKey}
                 alt="Upload"
                 containerClassName="w-full h-full rounded-lg"
                 imageClassName={`pointer-events-none rounded-lg transition-transform duration-200 ${isHovered && scale <= 0.18 ? 'scale-[1.08]' : ''}`}
                 fit={el.imageFit || 'contain'}
                 surfaceMode={el.imageSurface || 'checker'}
-                loading="lazy"
+                loading={preferDirectPreview ? 'eager' : 'lazy'}
                 decoding="async"
             />
             <ImageElementOverlays
@@ -288,6 +293,7 @@ export const CanvasElementRenderer = React.memo<CanvasElementRendererProps>(
         isNewlyCreatedGenerator,
         isLayerOrderHighlighted,
         deferImageDetailUpgrade = false,
+        preferDirectPreview = false,
         imageDetailRequestKey,
         dragPreviewOffset,
         zIndex,
@@ -498,6 +504,7 @@ export const CanvasElementRenderer = React.memo<CanvasElementRendererProps>(
                         shouldPrioritizeImageDetail={shouldPrioritizeImageDetail}
                         shouldShowStoryboardBadge={shouldShowStoryboardBadge}
                         deferImageDetailUpgrade={deferImageDetailUpgrade}
+                        preferDirectPreview={preferDirectPreview}
                         imageDetailRequestKey={imageDetailRequestKey}
                     />
                 )}

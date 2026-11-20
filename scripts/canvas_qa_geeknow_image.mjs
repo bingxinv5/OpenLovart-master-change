@@ -98,7 +98,7 @@ try {
     changed = !firstFrame.equals(await preview().locator('img').first().screenshot());
   }
   assert.ok(changed, 'GIF preview must animate after reload');
-  assert.equal(await preview().getAttribute('data-image-active-source'), 'image-store-original');
+  assert.equal(await preview().getAttribute('data-gif-playing'), 'true');
   record('Stored GIF plays after reload without a static LOD replacement');
 
   await page.getByRole('button', { name: '导出媒体', exact: true }).click();

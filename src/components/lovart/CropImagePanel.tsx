@@ -1,18 +1,18 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Crop, Loader2, Move, Search, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Crop } from 'lucide-react';
 import type { CanvasElement } from './canvas-types';
-import { buildFloatingPanelPositionClassName, buildFloatingPanelPositionCss } from './floating-panel-position';
 import { buildDefaultNamePrefix } from './panel-defaults';
-import { useToolPresets } from './useToolPresets';
-import { getImageBlobUrlWithLOD, isImageRef } from '@/lib/editor-kernel';
+import { ImageToolDisclosure, ImageToolPanel, type ImageToolPanelPosition } from './ImageToolPanel';
+import { ImageToolPresets } from './ImageToolPresets';
+import { ImageToolPreview, type ImageToolPreviewSize } from './ImageToolPreview';
+import styles from './ImageToolPanel.module.css';
 import type { CropAspectRatioPreset, CropImageOptions, CropRect } from '@/lib/image-crop';
 import { clamp } from '@/lib/number-utils';
 
-interface CropImagePanelProps {
+interface CropImagePanelProps extends ImageToolPanelPosition {
   element: CanvasElement;
-  style: CSSProperties;
   isSubmitting?: boolean;
   submitStatusText?: string;
   onSubmit: (options: CropImageOptions) => void;
@@ -29,23 +29,16 @@ const DEFAULT_OPTIONS: CropImageOptions = {
   namePrefix: '',
 };
 
-const PREVIEW_STAGE_WIDTH = 334;
-const PREVIEW_STAGE_HEIGHT = 200;
 const MIN_RECT_SIZE = 0.08;
 
 type DragHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se';
 
-interface ImageNaturalSize {
-  width: number;
-  height: number;
-}
-
-interface DisplayRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
+const cropCorners = {
+  nw: '-left-px -top-px cursor-nwse-resize border-l-2 border-t-2 rounded-tl-sm',
+  ne: '-right-px -top-px cursor-nesw-resize border-r-2 border-t-2 rounded-tr-sm',
+  sw: '-bottom-px -left-px cursor-nesw-resize border-b-2 border-l-2 rounded-bl-sm',
+  se: '-bottom-px -right-px cursor-nwse-resize border-b-2 border-r-2 rounded-br-sm',
+} as const;
 
 function getAspectRatioValue(preset: CropAspectRatioPreset, fallback: number) {
   switch (preset) {
@@ -78,40 +71,7 @@ function sanitizeRect(rect: CropRect): CropRect {
   };
 }
 
-function getDisplayRect(size: ImageNaturalSize | null): DisplayRect {
-  if (!size || !size.width || !size.height) {
-    return { left: 0, top: 0, width: PREVIEW_STAGE_WIDTH, height: PREVIEW_STAGE_HEIGHT };
-  }
-
-  const imageRatio = size.width / size.height;
-  const stageRatio = PREVIEW_STAGE_WIDTH / PREVIEW_STAGE_HEIGHT;
-
-  if (imageRatio >= stageRatio) {
-    const width = PREVIEW_STAGE_WIDTH;
-    const height = width / imageRatio;
-    return {
-      left: 0,
-      top: (PREVIEW_STAGE_HEIGHT - height) / 2,
-      width,
-      height,
-    };
-  }
-
-  const height = PREVIEW_STAGE_HEIGHT;
-  const width = height * imageRatio;
-  return {
-    left: (PREVIEW_STAGE_WIDTH - width) / 2,
-    top: 0,
-    width,
-    height,
-  };
-}
-
-function toPreviewPx(value: number | undefined) {
-  return `${Number.isFinite(value) ? value : 0}px`;
-}
-
-function buildCropRectFromControls(options: CropImageOptions, size: ImageNaturalSize): CropRect {
+function buildCropRectFromControls(options: CropImageOptions, size: ImageToolPreviewSize): CropRect {
   const imageAspect = size.width / Math.max(1, size.height);
   const desiredAspect = getAspectRatioValue(options.aspectRatio, imageAspect);
   const normalizedAspect = desiredAspect / imageAspect;
@@ -164,7 +124,7 @@ function deriveControlsFromRect(rect: CropRect): Pick<CropImageOptions, 'zoom' |
   };
 }
 
-function normalizeRectForAspect(rect: CropRect, aspectRatio: CropAspectRatioPreset, size: ImageNaturalSize): CropRect {
+function normalizeRectForAspect(rect: CropRect, aspectRatio: CropAspectRatioPreset, size: ImageToolPreviewSize): CropRect {
   if (aspectRatio === 'free') {
     return sanitizeRect(rect);
   }
@@ -197,7 +157,7 @@ function normalizeRectForAspect(rect: CropRect, aspectRatio: CropAspectRatioPres
   return sanitizeRect({ x, y, width, height });
 }
 
-function describeAspect(options: CropImageOptions, cropRect: CropRect | null, size: ImageNaturalSize | null) {
+function describeAspect(options: CropImageOptions, cropRect: CropRect | null, size: ImageToolPreviewSize | null) {
   if (options.aspectRatio !== 'free') {
     return options.aspectRatio;
   }
@@ -218,29 +178,7 @@ const aspectPresets: Array<{ id: CropAspectRatioPreset; label: string }> = [
 export function CropImagePanel({
   element,
   style,
-  isSubmitting = false,
-  submitStatusText,
-  onSubmit,
-  onClose,
-  onCancelSubmit,
-}: CropImagePanelProps) {
-  return (
-    <CropImagePanelContent
-      key={element.id}
-      element={element}
-      style={style}
-      isSubmitting={isSubmitting}
-      submitStatusText={submitStatusText}
-      onSubmit={onSubmit}
-      onClose={onClose}
-      onCancelSubmit={onCancelSubmit}
-    />
-  );
-}
-
-function CropImagePanelContent({
-  element,
-  style,
+  visualViewportRef,
   isSubmitting = false,
   submitStatusText,
   onSubmit,
@@ -251,66 +189,20 @@ function CropImagePanelContent({
     ...DEFAULT_OPTIONS,
     namePrefix: buildDefaultNamePrefix(element),
   }));
-  const [previewSrc, setPreviewSrc] = useState<string>('');
-  const [previewError, setPreviewError] = useState('');
-  const [imageSize, setImageSize] = useState<ImageNaturalSize | null>(null);
+  const [imageSize, setImageSize] = useState<ImageToolPreviewSize | null>(null);
   const [cropRect, setCropRect] = useState<CropRect | null>(null);
-  const { presetHint, presetName, presets, setPresetName, saveNamedPreset, rememberPreset, loadLastPreset, applyPreset, removePreset } = useToolPresets<CropImageOptions>('crop-image', '裁剪预设');
-  const [presetsExpanded, setPresetsExpanded] = useState(false);
+  const frameRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     handle: DragHandle;
     startRect: CropRect;
     pointerId: number;
     startClientX: number;
     startClientY: number;
+    width: number;
+    height: number;
   } | null>(null);
 
-  const displayRect = useMemo(() => getDisplayRect(imageSize), [imageSize]);
-  const cropOverlayStyle = useMemo(() => {
-    if (!cropRect) return null;
-    return {
-      left: displayRect.left + cropRect.x * displayRect.width,
-      top: displayRect.top + cropRect.y * displayRect.height,
-      width: cropRect.width * displayRect.width,
-      height: cropRect.height * displayRect.height,
-    };
-  }, [cropRect, displayRect]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadPreview = async () => {
-      const content = element.content || '';
-      if (!content) {
-        setPreviewError('当前图片不可预览');
-        return;
-      }
-
-      try {
-        let nextSrc = content;
-        if (isImageRef(content)) {
-          nextSrc = await getImageBlobUrlWithLOD(content, 1024) || '';
-        }
-
-        if (!cancelled) {
-          setPreviewSrc(nextSrc);
-          setPreviewError(nextSrc ? '' : '当前图片不可预览');
-        }
-      } catch {
-        if (!cancelled) {
-          setPreviewError('当前图片不可预览');
-        }
-      }
-    };
-
-    void loadPreview();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [element.content]);
-
-  const syncCropRect = (nextOptions: CropImageOptions, nextImageSize: ImageNaturalSize | null = imageSize) => {
+  const syncCropRect = (nextOptions: CropImageOptions, nextImageSize: ImageToolPreviewSize | null = imageSize) => {
     if (!nextImageSize) return;
     const nextRect = nextOptions.cropRect
       ? normalizeRectForAspect(nextOptions.cropRect, nextOptions.aspectRatio, nextImageSize)
@@ -377,7 +269,8 @@ function CropImagePanelContent({
   }, [imageSize, options.aspectRatio]);
 
   const handlePointerDown = (handle: DragHandle, event: React.PointerEvent<HTMLDivElement>) => {
-    if (!cropRect) return;
+    const bounds = frameRef.current?.getBoundingClientRect();
+    if (!cropRect || !bounds?.width || !bounds.height || dragStateRef.current) return;
     event.preventDefault();
     event.stopPropagation();
     dragStateRef.current = {
@@ -386,16 +279,18 @@ function CropImagePanelContent({
       pointerId: event.pointerId,
       startClientX: event.clientX,
       startClientY: event.clientY,
+      width: bounds.width,
+      height: bounds.height,
     };
   };
 
   useEffect(() => {
     const handlePointerMove = (event: PointerEvent) => {
       const dragState = dragStateRef.current;
-      if (!dragState) return;
+      if (!dragState || dragState.pointerId !== event.pointerId) return;
 
-      const dx = (event.clientX - dragState.startClientX) / Math.max(1, displayRect.width);
-      const dy = (event.clientY - dragState.startClientY) / Math.max(1, displayRect.height);
+      const dx = (event.clientX - dragState.startClientX) / dragState.width;
+      const dy = (event.clientY - dragState.startClientY) / dragState.height;
 
       if (dragState.handle === 'move') {
         commitRect({
@@ -465,310 +360,121 @@ function CropImagePanelContent({
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [commitRect, cropRect, displayRect.height, displayRect.width, imageSize, options.aspectRatio, resizeWithAspect]);
-  const panelPositionClassName = buildFloatingPanelPositionClassName('crop-image-panel-position', element.id);
-  const panelPositionCss = buildFloatingPanelPositionCss(panelPositionClassName, style);
-  const previewStageClassName = buildFloatingPanelPositionClassName('crop-preview-stage', element.id);
-  const previewImageClassName = buildFloatingPanelPositionClassName('crop-preview-image', element.id);
-  const cropOverlayClassName = buildFloatingPanelPositionClassName('crop-preview-overlay', element.id);
-  const cropPreviewCss = `
-.${previewStageClassName} {
-  width: ${PREVIEW_STAGE_WIDTH}px;
-  height: ${PREVIEW_STAGE_HEIGHT}px;
-}
+  }, [commitRect, options.aspectRatio, resizeWithAspect]);
+  const selectAspect = (aspectRatio: CropAspectRatioPreset) => {
+    if (!imageSize) {
+      updateField('aspectRatio', aspectRatio);
+      return;
+    }
 
-.${previewImageClassName} {
-  left: ${toPreviewPx(displayRect.left)};
-  top: ${toPreviewPx(displayRect.top)};
-  width: ${toPreviewPx(displayRect.width)};
-  height: ${toPreviewPx(displayRect.height)};
-}
+    const nextOptions = { ...options, aspectRatio };
+    const rect = normalizeRectForAspect(cropRect || buildCropRectFromControls(nextOptions, imageSize), aspectRatio, imageSize);
+    setCropRect(rect);
+    setOptions({ ...nextOptions, ...deriveControlsFromRect(rect), cropRect: rect });
+  };
 
-.${cropOverlayClassName} {
-  left: ${toPreviewPx(cropOverlayStyle?.left)};
-  top: ${toPreviewPx(cropOverlayStyle?.top)};
-  width: ${toPreviewPx(cropOverlayStyle?.width)};
-  height: ${toPreviewPx(cropOverlayStyle?.height)};
-}
-`;
+  const applyPreset = (preset: Partial<CropImageOptions>) => {
+    const nextOptions = { ...options, ...preset };
+    setOptions(nextOptions);
+    syncCropRect(nextOptions);
+  };
 
   return (
-    <>
-    <style>{`${panelPositionCss}${cropPreviewCss}`}</style>
-    <div
-      data-testid="crop-image-panel"
-      className={`${panelPositionClassName} absolute z-[140] w-[360px] workbench-panel-elevated rounded-xl p-3`}
-      onMouseDown={(e) => e.stopPropagation()}
+    <ImageToolPanel
+      element={element}
+      style={style}
+      visualViewportRef={visualViewportRef}
+      testId="crop-image-panel"
+      title="裁剪图片"
+      icon={Crop}
+      isSubmitting={isSubmitting}
+      submitStatusText={submitStatusText}
+      submitLabel="开始裁剪"
+      submittingLabel="裁剪中…"
+      summary={describeAspect(options, cropRect, imageSize)}
+      onSubmit={() => onSubmit({ ...options, cropRect: cropRect || options.cropRect })}
+      onClose={onClose}
+      onCancelSubmit={onCancelSubmit}
     >
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-800">
-          <div className="flex h-5 w-5 items-center justify-center rounded bg-slate-800 text-white">
-            <Crop size={11} />
-          </div>
-          <span>裁剪图片</span>
-          <span className="text-[10px] font-normal text-slate-400">{describeAspect(options, cropRect, imageSize)}</span>
-        </div>
-        <button
-          type="button"
-          onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose}
-          className="flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-          title={isSubmitting ? '取消任务' : '关闭'}
+      <div>
+        <ImageToolPreview
+          content={element.content}
+          alt="裁剪预览"
+          frameRef={frameRef}
+          onImageLoad={(size) => {
+            setImageSize(size);
+            syncCropRect(options, size);
+          }}
         >
-          <X size={12} />
-        </button>
-      </div>
-
-      <div className="mt-2.5">
-        <div className="mb-2.5 overflow-hidden rounded-lg border border-slate-200 bg-slate-900">
-            <div className={`${previewStageClassName} relative overflow-hidden`}>
-              {previewSrc ? (
-                <>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={previewSrc}
-                    alt="crop-preview"
-                    className={`${previewImageClassName} absolute select-none object-contain`}
-                    draggable={false}
-                    onLoad={(e) => {
-                      const img = e.currentTarget;
-                      const nextImageSize = {
-                        width: img.naturalWidth,
-                        height: img.naturalHeight,
-                      };
-                      setImageSize(nextImageSize);
-                      syncCropRect(options, nextImageSize);
-                    }}
-                  />
-                  {cropOverlayStyle && (
-                    <>
-                      <div className="absolute inset-0 bg-black/40" />
-                      <div
-                        className={`${cropOverlayClassName} absolute border border-white/80 bg-white/5 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]`}
-                      >
-                        <div
-                          className="absolute inset-0 cursor-move"
-                          onPointerDown={(event) => handlePointerDown('move', event)}
-                        />
-                        <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 overflow-hidden opacity-60">
-                          {Array.from({ length: 9 }).map((_, index) => (
-                            <div key={index} className="border border-white/20" />
-                          ))}
-                        </div>
-                        {(['nw', 'ne', 'sw', 'se'] as DragHandle[]).map((handle) => {
-                          const posStyle: Record<DragHandle, string> = {
-                            move: '',
-                            nw: '-left-px -top-px cursor-nwse-resize',
-                            ne: '-right-px -top-px cursor-nesw-resize',
-                            sw: '-bottom-px -left-px cursor-nesw-resize',
-                            se: '-bottom-px -right-px cursor-nwse-resize',
-                          };
-                          const borderEdge: Record<DragHandle, string> = {
-                            move: '',
-                            nw: 'border-t-2 border-l-2 rounded-tl-sm',
-                            ne: 'border-t-2 border-r-2 rounded-tr-sm',
-                            sw: 'border-b-2 border-l-2 rounded-bl-sm',
-                            se: 'border-b-2 border-r-2 rounded-br-sm',
-                          };
-
-                          return (
-                            <div
-                              key={handle}
-                              className={`absolute h-3.5 w-3.5 border-white ${borderEdge[handle]} ${posStyle[handle]}`}
-                              onPointerDown={(event) => handlePointerDown(handle, event)}
-                            />
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
-                </>
-              ) : (
-                <div className="flex h-full items-center justify-center text-[11px] text-slate-400">
-                  {previewError || '正在载入预览...'}
-                </div>
-              )}
-            </div>
           {cropRect && (
-            <div className="flex items-center justify-between border-t border-slate-700/50 px-2.5 py-1 text-[10px] text-slate-400">
-              <span>拖动移动 · 四角调整</span>
-              <span>{Math.round(cropRect.width * 100)}% × {Math.round(cropRect.height * 100)}%</span>
+            <div
+              data-testid="crop-preview-rectangle"
+              className="absolute border border-white/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.56)]"
+              style={{
+                left: `${cropRect.x * 100}%`,
+                top: `${cropRect.y * 100}%`,
+                width: `${cropRect.width * 100}%`,
+                height: `${cropRect.height * 100}%`,
+              }}
+            >
+              <div className="absolute inset-0 touch-none cursor-move" onPointerDown={(event) => handlePointerDown('move', event)} />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                {Array.from({ length: 9 }, (_, index) => <div key={index} className="border border-white/15" />)}
+              </div>
+              {Object.entries(cropCorners).map(([handle, className]) => (
+                <div
+                  key={handle}
+                  aria-hidden="true"
+                  className={`absolute size-4 touch-none border-white ${className}`}
+                  onPointerDown={(event) => handlePointerDown(handle as keyof typeof cropCorners, event)}
+                />
+              ))}
             </div>
           )}
-        </div>
-
-        {/* 命名前缀 — inline */}
-        <div className="flex items-center gap-2 border-b border-slate-100 py-2">
-          <span className="flex-shrink-0 text-[11px] font-medium text-slate-500">命名前缀</span>
-          <input
-            type="text"
-            value={options.namePrefix || ''}
-            onChange={(e) => updateField('namePrefix', e.target.value)}
-            placeholder="如：镜头A"
-            className="min-w-0 flex-1 text-[12px] font-medium text-slate-800 outline-none placeholder:text-slate-300"
-          />
-        </div>
-
-        {/* 比例预设 — 分段控件 */}
-        <div className="mt-2">
-          <div className="text-[11px] font-medium text-slate-500 mb-1.5">比例预设</div>
-          <div className="inline-flex rounded-md bg-slate-100 p-0.5">
-            {aspectPresets.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => {
-                  const nextOptions: CropImageOptions = {
-                    ...options,
-                    aspectRatio: preset.id,
-                    cropRect: cropRect || options.cropRect,
-                  };
-                  if (imageSize) {
-                    const normalized = normalizeRectForAspect(cropRect || buildCropRectFromControls(nextOptions, imageSize), preset.id, imageSize);
-                    setCropRect(normalized);
-                    const derived = deriveControlsFromRect(normalized);
-                    setOptions((prev) => ({
-                      ...prev,
-                      aspectRatio: preset.id,
-                      ...derived,
-                      cropRect: normalized,
-                    }));
-                    return;
-                  }
-                  updateField('aspectRatio', preset.id);
-                }}
-                className={`rounded px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                  options.aspectRatio === preset.id
-                    ? 'bg-white text-slate-800 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-700'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* 滑块 — 合并容器 */}
-      <div className="mt-2.5 divide-y divide-slate-100 rounded-md border border-slate-200/60">
-        <label className="block px-3 py-2">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-            <span className="inline-flex items-center gap-1"><Search size={11} /> 裁剪范围</span>
-            <span>{options.zoom}%</span>
-          </div>
-          <input
-            type="range"
-            min={10}
-            max={100}
-            step={1}
-            value={options.zoom}
-            onChange={(e) => updateField('zoom', Number(e.target.value))}
-            className="mt-1 w-full accent-slate-600"
-          />
-        </label>
-
-        <label className="block px-3 py-2">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-            <span className="inline-flex items-center gap-1"><Move size={11} /> 水平焦点</span>
-            <span>{options.focusX}</span>
-          </div>
-          <input
-            type="range"
-            min={-100}
-            max={100}
-            step={1}
-            value={options.focusX}
-            onChange={(e) => updateField('focusX', Number(e.target.value))}
-            className="mt-1 w-full accent-slate-600"
-          />
-        </label>
-
-        <label className="block px-3 py-2">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-            <span className="inline-flex items-center gap-1"><Move size={11} /> 垂直焦点</span>
-            <span>{options.focusY}</span>
-          </div>
-          <input
-            type="range"
-            min={-100}
-            max={100}
-            step={1}
-            value={options.focusY}
-            onChange={(e) => updateField('focusY', Number(e.target.value))}
-            className="mt-1 w-full accent-slate-600"
-          />
-        </label>
-      </div>
-
-      {/* 预设管理 — 默认折叠 */}
-      <div className="mt-2.5">
-        <button
-          type="button"
-          onClick={() => setPresetsExpanded((v) => !v)}
-          className="flex w-full items-center gap-1 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-700"
-        >
-          {presetsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-          <span>预设管理</span>
-          {presets.length > 0 && <span className="rounded bg-slate-100 px-1 py-px text-[10px] text-slate-400">{presets.length}</span>}
-          {presetHint && <span className="ml-auto text-[10px] text-slate-400">{presetHint}</span>}
-        </button>
-        {presetsExpanded && (
-          <div className="mt-1 space-y-1.5 rounded-md border border-slate-100 p-2">
-            {options.namePrefix?.trim() && (
-              <div className="text-[10px] text-slate-400">命名示例：{options.namePrefix.trim()} · 裁剪</div>
-            )}
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={presetName}
-                onChange={(e) => setPresetName(e.target.value)}
-                placeholder="预设名，如：电商方图"
-                className="h-6 min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 text-[11px] text-slate-700 outline-none placeholder:text-slate-300"
-              />
-              <button type="button" onClick={() => saveNamedPreset(options)} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50">保存</button>
-              <button type="button" onClick={() => rememberPreset(options)} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50">记住</button>
-              <button type="button" onClick={() => loadLastPreset((preset) => { const nextOptions = { ...options, ...preset }; setOptions(nextOptions); syncCropRect(nextOptions); })} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50">上次</button>
-            </div>
-            {presets.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {presets.map((preset) => (
-                  <div key={preset.id} className="inline-flex items-center gap-1 rounded bg-slate-50 px-1.5 py-0.5">
-                    <button type="button" onClick={() => applyPreset(preset, (value) => { const nextOptions = { ...options, ...value }; setOptions(nextOptions); syncCropRect(nextOptions); })} className="text-[10px] font-medium text-slate-700 hover:text-slate-900">{preset.name}</button>
-                    <button type="button" onClick={() => removePreset(preset)} className="text-[10px] text-slate-400 hover:text-red-500">×</button>
-                  </div>
-                ))}
-              </div>
-            )}
+        </ImageToolPreview>
+        {cropRect && (
+          <div className="mt-1.5 flex flex-wrap justify-between gap-x-2 text-[11px] text-[var(--canvas-text-secondary)]">
+            <span>拖动框选区域，拉动四角调整大小</span>
+            <span className="tabular-nums">{Math.round(cropRect.width * 100)}% × {Math.round(cropRect.height * 100)}%</span>
           </div>
         )}
       </div>
 
-      {/* 底部操作 */}
-      <div className="mt-3 flex items-center justify-end gap-2">
-        {isSubmitting && submitStatusText && (
-          <span className="mr-auto text-[11px] text-slate-500">{submitStatusText}</span>
-        )}
-        <button
-          type="button"
-          onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose}
-          className="rounded-md border border-slate-200/60 px-3 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 transition-colors"
-        >
-          {isSubmitting ? '取消' : '取消'}
-        </button>
-        <button
-          type="button"
-          onClick={() => onSubmit({
-            ...options,
-            cropRect: cropRect || options.cropRect,
-          })}
-          disabled={isSubmitting}
-          className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-[13px] font-medium text-white hover:bg-emerald-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60 transition-colors"
-        >
-          {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Crop size={14} />}
-          <span>{isSubmitting ? '裁剪中...' : '开始裁剪'}</span>
-        </button>
+      <div role="group" aria-label="裁剪比例" className="canvas-segmented-control grid grid-cols-6 rounded-lg p-0.5">
+        {aspectPresets.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => selectAspect(id)}
+            aria-pressed={options.aspectRatio === id}
+            className={`canvas-segmented-option min-h-8 rounded-md text-xs font-medium ${options.aspectRatio === id ? 'is-active' : ''}`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-    </div>
-    </>
+
+      <label className={styles.field}>
+        <span className="flex justify-between gap-2">裁剪范围 <span className="tabular-nums">{options.zoom}%</span></span>
+        <input type="range" min={10} max={100} step={1} value={options.zoom} onChange={(event) => updateField('zoom', Number(event.target.value))} className={styles.range} />
+      </label>
+
+      <ImageToolDisclosure label="精细调整">
+        {([{ key: 'focusX', label: '水平焦点' }, { key: 'focusY', label: '垂直焦点' }] as const).map(({ key, label }) => (
+          <label key={key} className={styles.field}>
+            <span className="flex justify-between gap-2">{label} <span className="tabular-nums">{options[key]}</span></span>
+            <input type="range" min={-100} max={100} step={1} value={options[key]} onChange={(event) => updateField(key, Number(event.target.value))} className={styles.range} />
+          </label>
+        ))}
+      </ImageToolDisclosure>
+
+      <ImageToolPresets
+        tool="crop-image"
+        defaultPresetName="裁剪预设"
+        options={options}
+        onNamePrefixChange={(namePrefix) => updateField('namePrefix', namePrefix)}
+        onApply={applyPreset}
+      />
+    </ImageToolPanel>
   );
 }

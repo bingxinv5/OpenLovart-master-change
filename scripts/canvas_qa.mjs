@@ -190,6 +190,22 @@ try {
   await page.screenshot({ path: path.join(outDir, '01-initial.png'), fullPage: true });
   record('打开画布页', page.url().includes('/canvas'), page.url());
 
+  const headerMore = page.getByTestId('canvas-header-more-toggle');
+  const headerMenu = page.getByRole('group', { name: '更多操作', exact: true });
+  const initialViewport = page.viewportSize();
+  record('宽屏隐藏更多菜单入口', !(await headerMore.isVisible()));
+
+  await page.setViewportSize({ ...initialViewport, width: 800 });
+  await headerMore.press('Space');
+  record('空格可打开窄屏顶部更多菜单', await headerMenu.isVisible());
+  const menuLabels = await headerMenu.getByRole('button').allTextContents();
+  record('窄屏更多菜单显示面板和设置入口', menuLabels.join('、') === '历史、媒体、参考、设置中心', menuLabels.join('、'));
+  await page.keyboard.press('Escape');
+  record('Esc 关闭顶部更多菜单并把焦点还给按钮',
+    !(await headerMenu.isVisible()) && await headerMore.evaluate(button => button === document.activeElement));
+  await page.setViewportSize(initialViewport);
+  await headerMore.waitFor({ state: 'detached' });
+
   // Add first shape via context menu
   await page.mouse.click(320, 260, { button: 'right' });
   const layersPanel = page.locator('[data-testid="layers-panel"]');
@@ -228,8 +244,12 @@ try {
   let layersVisible = await ensureLayersPanelVisible();
   record('右侧图层面板可见', layersVisible);
   record('图层面板显示新增元素', layersVisible && await firstLayerRow.isVisible().catch(() => false));
-  record('图层面板显示历史摘要', await page.locator('[data-testid="layers-history-summary"]').isVisible().catch(() => false));
+  const layerHistorySummary = page.getByTestId('layers-history-summary');
+  const layerHistoryVisible = await layerHistorySummary.isVisible().catch(() => false);
+  record('图层面板显示历史摘要', layerHistoryVisible);
+  if (layerHistoryVisible) await layerHistorySummary.locator('summary').click();
   record('图层面板显示历史时间线', await page.locator('[data-testid="layers-history-timeline"]').isVisible().catch(() => false));
+  if (layerHistoryVisible) await layerHistorySummary.locator('summary').click();
   const canvasArea = page.locator('[data-testid="canvas-area"]').first();
   const renderMetrics = await canvasArea.evaluate((node) => ({
     visible: node.getAttribute('data-visible-elements'),
@@ -288,16 +308,13 @@ try {
       await page.waitForTimeout(180);
     }
     record('画板内部空白可拖拽框选', marqueeInsideFrameWorked);
-    const dndPreview = await previewLayerDropTargets(shapeRowId, frameRowId);
+    const dndPreview = await previewLayerDropTargets(shapeRowId, frameRowId, { dropIntoParent: true });
     record('图层面板真实DnD可暴露入画板目标', dndPreview.parentVisible);
     record('图层面板真实DnD可暴露根层级目标', dndPreview.rootVisible);
     record('图层面板显示拖拽占位提示', dndPreview.hintVisible);
-    console.log(`CHECKPOINT: before move into frame shape=${shapeRowId} frame=${frameRowId}`);
-    await dispatchLayerMoveToParent(shapeRowId, frameRowId);
-    console.log('CHECKPOINT: after move into frame action');
-    await page.waitForTimeout(600);
-    console.log('CHECKPOINT: before nested record');
-    record('图层面板可拖入画板', await layerRowHasChildCount(frameRow, 1));
+    await frameRow.getByRole('button', { name: /^(收起|展开)图层分组$/ }).waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+    const nestedMoveWorked = await layerRowHasChildCount(frameRow, 1);
+    record('图层面板可拖入画板', nestedMoveWorked, nestedMoveWorked ? '' : (await frameRow.innerText()).trim().replace(/\s+/g, ' '));
 
     console.log(`CHECKPOINT: before move to root shape=${shapeRowId}`);
     await dispatchLayerMoveToParent(shapeRowId, null);
@@ -537,23 +554,12 @@ try {
     return testIds.map((testId) => testId.replace('layer-row-', ''));
   };
   const openProjectReferenceSelectMode = async () => {
-    const selectAllButton = page.locator('[data-testid="project-reference-select-all"]:visible').first();
-    if (await selectAllButton.isVisible().catch(() => false)) {
-      return true;
+    const referencePanel = page.getByTestId('project-reference-panel');
+    const selectAllButton = referencePanel.getByTestId('project-reference-select-all');
+    if (!(await selectAllButton.isVisible())) {
+      await referencePanel.getByRole('button', { name: '选择', exact: true }).click();
     }
-
-    const selectModeButtons = page.getByRole('button', { name: /^选择$/ });
-    const selectModeButtonCount = await selectModeButtons.count().catch(() => 0);
-    for (let index = selectModeButtonCount - 1; index >= 0; index -= 1) {
-      const button = selectModeButtons.nth(index);
-      if (await button.isVisible().catch(() => false)) {
-        await button.click({ force: true });
-        await page.waitForTimeout(250);
-        break;
-      }
-    }
-
-    return selectAllButton.isVisible().catch(() => false);
+    await selectAllButton.waitFor({ state: 'visible' });
   };
 
   if (needMediaSetup) {
@@ -713,8 +719,9 @@ try {
         if (exportVisible) {
           await exportButton.click();
           await page.waitForTimeout(400);
-          record('可打开分镜表导出面板', await page.getByText('分镜表合成导出', { exact: true }).isVisible().catch(() => false));
-          const submitButton = page.getByRole('button', { name: '导出分镜表' }).last();
+          const exportPanel = page.getByTestId('storyboard-export-panel');
+          record('可打开分镜表导出面板', await exportPanel.getByRole('heading', { name: '分镜表导出', exact: true }).isVisible().catch(() => false));
+          const submitButton = exportPanel.getByRole('button', { name: '导出分镜表', exact: true });
           if (await submitButton.isVisible().catch(() => false)) {
             await submitButton.click();
             await page.waitForTimeout(1200);
@@ -763,48 +770,45 @@ try {
       }
       const cropEndCount = await elementCards.count();
       record('取消裁剪任务后不生成新图片', cropEndCount === cropStartCount, `${cropStartCount} -> ${cropEndCount}`);
-
+      const closeCrop = page.getByTestId('crop-image-panel').getByTitle('关闭', { exact: true });
+      if (await closeCrop.isVisible()) await closeCrop.click();
+      await ensureLayersPanelVisible();
+      const imageIdsBeforeUpload = await page.locator('[data-element-type="image"]').evaluateAll(nodes => nodes.map(node => node.dataset.elementId));
       await fileInputs.first().setInputFiles(fixtureImageUpload);
-      await page.waitForFunction(
-        previousCount => document.querySelectorAll('[data-element-id]').length > previousCount,
-        await elementCards.count(),
-        { timeout: 10000 },
-      ).catch(() => {});
-      await page.waitForTimeout(500);
-
-      const cancelImageRows = page.locator('[data-testid^="layer-row-"]', { hasText: '图片' });
-      const cancelImageRowCount = await cancelImageRows.count();
-      if (cancelImageRowCount >= 2) {
-        const firstCancelImageId = (await cancelImageRows.nth(cancelImageRowCount - 2).getAttribute('data-testid'))?.replace('layer-row-', '') || '';
-        const secondCancelImageId = (await cancelImageRows.nth(cancelImageRowCount - 1).getAttribute('data-testid'))?.replace('layer-row-', '') || '';
-        if (firstCancelImageId && secondCancelImageId) {
-          await page.locator(`[data-testid="layer-select-${firstCancelImageId}"]`).click({ force: true });
-          await page.keyboard.down('Control');
-          await page.locator(`[data-testid="layer-select-${secondCancelImageId}"]`).click({ force: true });
-          await page.keyboard.up('Control');
-          await page.waitForTimeout(300);
-        }
+      const addedId = await (await page.waitForFunction(ids =>
+        Array.from(document.querySelectorAll('[data-element-type="image"]')).map(node => node.dataset.elementId)
+          .find(id => !ids.includes(id)), imageIdsBeforeUpload)).jsonValue();
+      const workerImages = page.locator('[data-element-type="image"]');
+      const firstId = await workerImages.evaluateAll((nodes, latest) =>
+        nodes.map(node => node.dataset.elementId).find(id => id !== latest), addedId);
+      if (!firstId) throw new Error('分镜导出需要两张画布图片');
+      for (const id of [firstId, addedId]) {
+        const node = page.locator(`[data-element-id="${id}"]`);
+        await node.dispatchEvent('mousedown', { button: 0, shiftKey: id === addedId });
+        await node.dispatchEvent('mouseup', { button: 0 });
       }
 
       const exportButton = page.locator('[title="导出分镜表"]').first();
       if (await exportButton.isVisible().catch(() => false)) {
         await exportButton.click();
         await page.waitForTimeout(300);
-        const exportSubmitButton = page.getByRole('button', { name: '导出分镜表' }).last();
+        const exportPanel = page.getByTestId('storyboard-export-panel');
+        const exportSubmitButton = exportPanel.getByRole('button', { name: '导出分镜表', exact: true });
         if (await exportSubmitButton.isVisible().catch(() => false)) {
           await exportSubmitButton.click();
-          const exportStatusVisible = await page.getByText(/正在(收集导出图片|后台合成分镜表|保存导出文件)/).first().isVisible().catch(() => false);
+          const exportStatusVisible = await exportPanel.getByText(/正在(收集导出图片|后台合成分镜表|保存导出文件)/).isVisible().catch(() => false);
           record('分镜导出提交后显示阶段进度', exportStatusVisible);
-          const exportCancelVisible = await page.getByRole('button', { name: '取消任务' }).first().isVisible().catch(() => false);
+          const exportCancelButton = exportPanel.getByRole('button', { name: '取消任务', exact: true });
+          const exportCancelVisible = await exportCancelButton.isVisible().catch(() => false);
           record('分镜导出提交后可取消', exportCancelVisible);
           if (exportCancelVisible) {
-            await page.getByRole('button', { name: '取消任务' }).first().click();
+            await exportCancelButton.click();
             await page.waitForTimeout(1800);
           }
-          const exportSubmitVisibleAgain = await page.getByRole('button', { name: '导出分镜表' }).last().isVisible().catch(() => false);
+          const exportSubmitVisibleAgain = await exportSubmitButton.isEnabled().catch(() => false);
           record('取消分镜导出后面板恢复可再次提交', exportSubmitVisibleAgain);
         }
-        await page.getByRole('button', { name: '取消' }).click().catch(() => {});
+        await exportPanel.getByRole('button', { name: '取消', exact: true }).click().catch(() => {});
       } else {
         record('分镜导出提交后显示阶段进度', false, '未显示导出入口');
         record('分镜导出提交后可取消', false, '未显示导出入口');
@@ -823,8 +827,9 @@ try {
       await page.mouse.click(importedCenterX, importedCenterY, { button: 'right' });
       record('图片右键菜单含发送至对话', await page.getByText('发送至对话', { exact: true }).isVisible().catch(() => false));
 
-      if (await sendButton.isVisible().catch(() => false)) {
-        await sendButton.click();
+      const sendMenuItem = page.getByRole('button', { name: '发送至对话', exact: true }).filter({ hasText: '发送至对话' });
+      if (await sendMenuItem.isVisible().catch(() => false)) {
+        await sendMenuItem.click();
         await page.waitForTimeout(1200);
         const chatTextarea = page.locator('textarea').last();
         record('发送至对话后聊天面板可见', await chatTextarea.isVisible().catch(() => false));
@@ -925,6 +930,8 @@ try {
 
     if (shouldRunPhase('media-library')) {
       setPhase('media-library');
+      const chatToggle = page.getByTestId('canvas-chat-toggle');
+      if (await chatToggle.getAttribute('aria-pressed') === 'true') await chatToggle.click();
       await page.waitForFunction(() => new URL(window.location.href).searchParams.has('id'), { timeout: 15000 }).catch(() => {});
       const currentProjectId = await page.evaluate(() => new URL(window.location.href).searchParams.get('id'));
       if (!currentProjectId) {
@@ -1016,32 +1023,30 @@ try {
         const mediaToggle = page.locator('[data-testid="canvas-media-toggle"]').first();
         await mediaToggle.click({ force: true });
         await page.waitForTimeout(500);
-        const mediaPanel = page.getByText('媒体历史', { exact: true }).last();
+        const mediaPanel = page.getByTestId('project-media-panel');
         record('媒体历史面板可打开', await mediaPanel.isVisible().catch(() => false));
         record('媒体历史可显示项目图片结果', await page.getByText('QA 媒体历史图片', { exact: false }).isVisible().catch(() => false));
 
-        const referenceToggle = page.locator('[data-testid="canvas-reference-toggle"]').first();
+        const referencePanel = page.getByTestId('project-reference-panel');
+        const referenceToggle = page.getByTestId('canvas-reference-toggle');
         if (await referenceToggle.isVisible().catch(() => false)) {
-          await referenceToggle.click({ force: true });
-          await page.waitForTimeout(500);
+          await referenceToggle.click();
+          await referencePanel.waitFor({ state: 'visible' });
         }
-        record('项目参考库面板可打开', await page.getByText('项目参考库', { exact: true }).last().isVisible().catch(() => false));
-        record('项目参考库面板显示项目参考图', await page.getByText('QA 项目参考', { exact: false }).last().isVisible().catch(() => false));
-        record('项目参考库面板显示第二张项目参考图', await page.getByText('QA 项目参考二号', { exact: false }).last().isVisible().catch(() => false));
+        record('项目参考库面板可打开', await referencePanel.isVisible());
+        record('项目参考库面板显示项目参考图', await referencePanel.getByText('QA 项目参考', { exact: true }).isVisible());
+        record('项目参考库面板显示第二张项目参考图', await referencePanel.getByText('QA 项目参考二号', { exact: true }).isVisible());
 
         await openProjectReferenceSelectMode();
-        const selectAllButton = page.locator('[data-testid="project-reference-select-all"]:visible').first();
-        if (await selectAllButton.isVisible().catch(() => false)) {
-          await selectAllButton.click({ force: true });
-          await page.waitForTimeout(250);
-        }
-        const referenceBatchToolbar = page.locator('[data-testid="project-reference-select-all"]').locator('xpath=ancestor::div[contains(@class, "border-b")][1]');
-        record('项目参考库面板支持多选参考图', await referenceBatchToolbar.getByText(/^(已选\s*)?2(\s*项)?$/).isVisible().catch(() => false));
+        await referencePanel.getByTestId('project-reference-select-all').click();
+        const referenceBatchToolbar = referencePanel.getByTestId('project-reference-batch-toolbar');
+        const selectionCount = referenceBatchToolbar.getByRole('status').filter({ hasText: /^已选\s+2\s+项$/ });
+        record('项目参考库面板支持多选参考图', await selectionCount.isVisible());
 
         const canvasElementCountBeforeBatchInsert = await page.locator('[data-element-id]').count();
-        const batchInsertButton = referenceBatchToolbar.getByRole('button', { name: /^(批量回流|回流)$/ }).last();
+        const batchInsertButton = referenceBatchToolbar.getByRole('button', { name: '回流', exact: true });
         if (await batchInsertButton.isVisible().catch(() => false)) {
-          await batchInsertButton.click({ force: true });
+          await batchInsertButton.click();
           await page.waitForFunction(
             previousCount => document.querySelectorAll('[data-element-id]').length >= previousCount + 2,
             canvasElementCountBeforeBatchInsert,
@@ -1086,7 +1091,7 @@ try {
         }
 
         const canvasElementCountBeforeReferenceInsert = await page.locator('[data-element-id]').count();
-        const insertReferenceButton = page.locator('button[title="回流画布"]:visible').last();
+        const insertReferenceButton = referencePanel.getByRole('button', { name: '回流画布', exact: true }).last();
         if (await insertReferenceButton.isVisible().catch(() => false)) {
           await insertReferenceButton.click({ force: true });
           await page.waitForTimeout(500);
@@ -1099,7 +1104,11 @@ try {
           await page.waitForTimeout(250);
         }
 
-        const mediaHistoryRow = page.getByText('QA 媒体历史图片', { exact: false }).first().locator('xpath=ancestor::div[contains(@class, "group")][1]');
+        if (!(await mediaPanel.isVisible().catch(() => false))) {
+          await mediaToggle.click({ force: true });
+          await mediaPanel.waitFor({ state: 'visible', timeout: 5000 });
+        }
+        const mediaHistoryRow = mediaPanel.locator('.canvas-dock-asset-row').filter({ hasText: 'QA 媒体历史图片' }).first();
         const mediaHistoryAlreadyReference = await mediaHistoryRow.getByText('参考库', { exact: true }).isVisible().catch(() => false);
         if (await mediaHistoryRow.isVisible().catch(() => false)) {
           await mediaHistoryRow.hover().catch(() => {});
@@ -1163,6 +1172,7 @@ try {
         }, { projectId: currentProjectId, secondaryImageDataUrl: qaReferenceImageDataUrl });
         await page.waitForTimeout(250);
 
+        await ensureLayersPanelVisible();
         const importedLayerRowForMedia = importedLayerId
           ? page.locator(`[data-testid="layer-row-${importedLayerId}"]`).first()
           : null;
@@ -1176,29 +1186,22 @@ try {
         const importedCanvasElementForMedia = importedLayerId
           ? page.locator(`[data-element-id="${importedLayerId}"]`).first()
           : page.locator('[data-element-id]').last();
-        const importedElementBoxForMedia = await importedCanvasElementForMedia.boundingBox().catch(() => null);
-        if (importedElementBoxForMedia) {
-          await page.mouse.click(importedElementBoxForMedia.x + importedElementBoxForMedia.width / 2, importedElementBoxForMedia.y + importedElementBoxForMedia.height / 2);
-          await page.waitForTimeout(300);
-        } else {
-          await page.mouse.click(importedCenterX, importedCenterY);
-          await page.waitForTimeout(300);
-        }
+        await page.getByTestId(`layer-select-${importedLayerId}`).click();
         const contextReferenceButton = page.locator('[data-testid="context-project-reference-button"]:visible').last();
         record('图片上下文工具栏显示项目参考库入口', await contextReferenceButton.isVisible().catch(() => false));
         if (await contextReferenceButton.isVisible().catch(() => false)) {
           await contextReferenceButton.click({ force: true });
-          const contextReferenceCard = page.locator('[data-testid="context-project-reference-qa-reference-image-2"]:visible, button[title="QA 项目参考二号"]:visible').last();
+          const contextReferenceCard = page.getByTestId('context-reference-menu').getByTestId('context-project-reference-qa-reference-image-2');
           await contextReferenceCard.waitFor({ state: 'visible', timeout: 5000 }).catch(() => null);
           if (await contextReferenceCard.isVisible().catch(() => false)) {
-            await contextReferenceCard.click({ force: true });
+            await contextReferenceCard.click();
             await page.waitForFunction(() => {
               const buttons = Array.from(document.querySelectorAll('[data-testid="context-project-reference-button"]'));
               return buttons.some((button) => {
                 const rect = button.getBoundingClientRect();
                 return rect.width > 0 && rect.height > 0 && (button.textContent || '').includes('1');
               });
-            }, { timeout: 3000 }).catch(() => null);
+            }, undefined, { timeout: 3000 });
             await page.waitForTimeout(300);
           }
 
@@ -1216,11 +1219,11 @@ try {
           };
 
           await page.route('**/api/generate-image', aiEditRoute);
-          const aiEditButton = page.locator('[title="AI 智能编辑"]').first();
+          const aiEditButton = page.getByTestId('canvas-context-toolbar').getByTitle('AI 智能编辑', { exact: true });
           if (await aiEditButton.isVisible().catch(() => false)) {
             await aiEditButton.click({ force: true });
             await page.waitForTimeout(250);
-            const aiEditInput = page.locator('input[placeholder*="把背景换成海边"]').first();
+            const aiEditInput = page.getByTestId('context-ai-edit-panel').getByRole('textbox').first();
             if (await aiEditInput.isVisible().catch(() => false)) {
               await aiEditInput.fill('QA 检查项目参考图透传');
               await aiEditInput.press('Enter');
@@ -1241,23 +1244,30 @@ try {
           record('图片上下文工具栏可勾选项目参考图', hasSourceAndSelectedReferences, aiEditReferenceDetail);
           record('AI 编辑请求带上项目参考图', hasSourceAndSelectedReferences, aiEditReferenceDetail);
 
-          const referenceOutputPort = page.locator('[data-testid="canvas-reference-output-port"]:visible').last();
-          if (await referenceOutputPort.isVisible().catch(() => false)) {
-            const outputBox = await referenceOutputPort.boundingBox().catch(() => null);
-            if (outputBox) {
-              const startX = outputBox.x + outputBox.width / 2;
-              const startY = outputBox.y + outputBox.height / 2;
-              await page.mouse.move(startX, startY);
-              await page.mouse.down();
-              await page.mouse.move(startX + 260, startY + 40, { steps: 8 });
-              await page.mouse.up();
-              const referenceNodeMenu = page.locator('[data-reference-node-menu="true"]');
-              if (await referenceNodeMenu.isVisible().catch(() => false)) {
-                await referenceNodeMenu.getByText('图像生成器', { exact: true }).click({ force: true });
+          const referenceOutputPort = importedCanvasElementForMedia.locator('[data-reference-port="image-output"]:visible').first();
+          const generators = page.locator('[data-element-type="image-generator"]');
+          const existingIds = await generators.evaluateAll(nodes => nodes.map(node => node.dataset.elementId));
+          const drop = await page.getByTestId('canvas-area').evaluate(canvas => {
+            const rect = canvas.getBoundingClientRect();
+            for (let y = rect.top + 90; y < Math.min(rect.bottom, innerHeight) - 60; y += 70) {
+              for (let x = rect.left + 100; x < Math.min(rect.right, innerWidth) - 80; x += 80) {
+                const hit = document.elementFromPoint(x, y);
+                if (canvas.contains(hit) && !hit?.closest('[data-element-id], button, [data-testid$="panel"], [data-testid="canvas-context-toolbar"]')) return { x, y };
               }
             }
-            await page.waitForTimeout(600);
-          }
+            throw new Error('无法找到画布空白处');
+          });
+          const portBox = await referenceOutputPort.boundingBox();
+          if (!portBox) throw new Error('无法定位源图片的输出端口');
+          const start = { clientX: portBox.x + portBox.width / 2, clientY: portBox.y + portBox.height / 2 };
+          await referenceOutputPort.dispatchEvent('mousedown', { ...start, button: 0, buttons: 1 });
+          await page.mouse.move(drop.x, drop.y, { steps: 8 });
+          await page.mouse.up();
+          await page.locator('[data-reference-node-menu="true"]').getByText('图像生成器', { exact: true }).click();
+          const newGeneratorId = await (await page.waitForFunction(ids =>
+            Array.from(document.querySelectorAll('[data-element-type="image-generator"]'))
+              .map(node => node.dataset.elementId).find(id => !ids.includes(id)), existingIds)).jsonValue();
+          await page.getByTestId(`layer-select-${newGeneratorId}`).click();
           const continuedGeneratorRoot = page.locator('[data-testid="image-generator-panel"]:visible').last();
           const continuedGeneratorReferenceCount = await continuedGeneratorRoot.locator('[data-testid="image-generator-reference-count"]').last().getAttribute('data-reference-count').catch(() => '');
           const continuedGeneratorReferenceTotal = Number.parseInt(continuedGeneratorReferenceCount || '0', 10) || 0;
@@ -1268,6 +1278,10 @@ try {
           record('继续生成可继承当前图片与项目参考图', false, '未显示项目参考库入口');
         }
 
+        const visibleDock = page.getByTestId('canvas-side-dock');
+        if (await visibleDock.isVisible()) {
+          await visibleDock.getByRole('button', { name: /^关闭(图层|历史|媒体历史|项目参考库)$/ }).click();
+        }
         const directImageGeneratorButton = page.locator('[title="图像生成器 (A)"]').first();
         if (await directImageGeneratorButton.isVisible().catch(() => false)) {
           await directImageGeneratorButton.click({ force: true });
@@ -1277,18 +1291,19 @@ try {
         }
         await page.waitForTimeout(700);
         const imageGeneratorRoot = page.locator('[data-testid="image-generator-panel"]:visible').last();
-        const imageResourceButton = imageGeneratorRoot.locator('button[title="资源库"]:visible').last();
+        const imageResourceButton = imageGeneratorRoot.getByTestId('image-generator-resource-button');
+        const imageResourceLibrary = page.getByTestId('image-generator-resource-library');
+        const projectResourceTab = imageResourceLibrary.getByRole('tab', { name: '项目', exact: true });
         if (await imageResourceButton.isVisible().catch(() => false)) {
           await imageResourceButton.click({ force: true });
           await page.waitForTimeout(250);
-          const projectResourceTab = imageGeneratorRoot.getByRole('button', { name: /^项目\s*\(\d+\)$/ }).last();
           if (await projectResourceTab.isVisible().catch(() => false)) {
             await projectResourceTab.click({ force: true });
             await page.waitForTimeout(200);
           }
         }
-        record('图片生成器显示项目参考库', await imageGeneratorRoot.getByRole('button', { name: /^项目\s*\(\d+\)$/ }).last().isVisible().catch(() => false));
-        record('图片生成器可读取项目参考素材', await imageGeneratorRoot.locator('button[title="QA 项目参考"], button[title="QA 项目参考二号"]').first().isVisible().catch(() => false));
+        record('图片生成器显示项目参考库', await projectResourceTab.isVisible().catch(() => false));
+        record('图片生成器可读取项目参考素材', await imageResourceLibrary.locator('button[title="QA 项目参考"], button[title="QA 项目参考二号"]').first().isVisible().catch(() => false));
 
         await page.mouse.click(1180, 120).catch(() => {});
         await page.waitForTimeout(250);
@@ -1371,6 +1386,8 @@ try {
 
       record('可准备生成图片双浮层场景', !!generatedMetadataSeeded);
       if (generatedMetadataSeeded) {
+        const chatToggle = page.getByTestId('canvas-chat-toggle');
+        if (await chatToggle.getAttribute('aria-pressed') === 'true') await chatToggle.click();
         await page.evaluate(({ projectId, imageDataUrl }) => {
           const now = Date.now();
           window.localStorage.setItem(`lovart_project_reference_library:${projectId}`, JSON.stringify([{
@@ -1384,33 +1401,19 @@ try {
           }]));
           window.dispatchEvent(new CustomEvent(`lovart:project-reference-library:${projectId}`));
         }, { projectId: currentProjectId, imageDataUrl: fixtureImageDataUrl });
-        await ensureLayersPanelVisible();
-
-        const generatedImageRow = page.locator(`[data-testid="layer-row-${importedLayerId}"]`).first();
-        const locateGeneratedImage = generatedImageRow.getByRole('button', { name: '定位到画布' });
-        if (await locateGeneratedImage.isVisible().catch(() => false)) {
-          await locateGeneratedImage.click({ force: true });
-          await page.waitForTimeout(500);
-        }
-
+        const generatedLayer = layersPanel.getByTestId('layer-select-' + importedLayerId);
+        const closeLayers = layersPanel.getByRole('button', { name: '关闭图层', exact: true });
         const generatedImageElement = page.locator(`[data-element-id="${importedLayerId}"]`).first();
         const locateAndSelectGeneratedImage = async () => {
-          if (await locateGeneratedImage.isVisible().catch(() => false)) {
-            await locateGeneratedImage.click();
-            await page.waitForTimeout(350);
-          }
+          await ensureLayersPanelVisible();
+          await generatedLayer.dblclick({ position: { x: 12, y: 12 } });
+          await closeLayers.click();
           const generatedImageBox = await generatedImageElement.boundingBox();
           if (!generatedImageBox) throw new Error('无法定位生成图片双浮层测试元素');
-          await page.mouse.click(
-            generatedImageBox.x + generatedImageBox.width / 2,
-            generatedImageBox.y + generatedImageBox.height / 2,
-          );
-          await page.waitForTimeout(400);
           const viewport = page.viewportSize();
-          const selectedBox = await generatedImageElement.boundingBox();
-          if (viewport && selectedBox) {
-            const sourceX = selectedBox.x + selectedBox.width / 2;
-            const sourceY = selectedBox.y + selectedBox.height / 2;
+          if (viewport) {
+            const sourceX = generatedImageBox.x + generatedImageBox.width / 2;
+            const sourceY = generatedImageBox.y + generatedImageBox.height / 2;
             const targetX = viewport.width / 2;
             const targetY = Math.min(viewport.height * 0.32, 260);
             if (Math.abs(sourceX - targetX) > 20 || Math.abs(sourceY - targetY) > 20) {
@@ -1419,13 +1422,6 @@ try {
                 deltaY: targetY - sourceY,
               });
               await page.waitForTimeout(400);
-              const centeredBox = await generatedImageElement.boundingBox();
-              if (!centeredBox) throw new Error('移动后无法定位生成图片双浮层测试元素');
-              await page.mouse.click(
-                centeredBox.x + centeredBox.width / 2,
-                centeredBox.y + centeredBox.height / 2,
-              );
-              await page.waitForTimeout(300);
             }
           }
         };
@@ -1568,6 +1564,7 @@ try {
           record(`${label}恢复缩放后活动面板保持单实例`, await activePanels.count() === 1, String(await activePanels.count()));
         };
         const verifyContextOverlay = async ({ button, panelTestId, label, getHitTarget }) => {
+          const closedLayer = await readLayer(contextToolbar);
           await button.click();
           const overlay = page.locator(`[data-testid="${panelTestId}"]:visible`).last();
           await overlay.waitFor({ state: 'visible', timeout: 5000 });
@@ -1580,7 +1577,7 @@ try {
           await button.click();
           await overlay.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
           await waitForToolbarLayer(false);
-          record(`${label}关闭后工具栏恢复普通层级`, await readLayer(contextToolbar) === 100);
+          record(`${label}关闭后工具栏恢复普通层级`, await readLayer(contextToolbar) === closedLayer);
         };
 
         for (const viewport of [{ width: 940, height: 665 }, { width: 1440, height: 960 }]) {
@@ -1781,6 +1778,7 @@ try {
 
     let pinChunkWorked = false;
     if (historySidebarVisible) {
+      await page.getByTestId('history-sidebar-chunks').getByRole('button', { name: /分块管理/ }).click();
       const pinnedMetric = page.locator('[data-testid="benchmark-chunk-pinned"]');
       const pinnedBeforeText = await pinnedMetric.textContent().catch(() => '0');
       const pinnedBefore = Number.parseInt((pinnedBeforeText || '0').trim(), 10) || 0;

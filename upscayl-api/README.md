@@ -4,7 +4,7 @@
 
 ## ✅ 系统要求
 
-- **GPU**: 支持 Vulkan 的 NVIDIA 显卡 (已验证 RTX 3080 ✓)
+- **GPU**: 支持随服务提供的 Vulkan 放大程序
 - **Node.js**: v16+
 - **操作系统**: Windows 10/11
 
@@ -13,7 +13,7 @@
 ### 1. 安装依赖
 
 ```bash
-cd api-server
+cd upscayl-api
 npm install
 ```
 
@@ -23,12 +23,13 @@ npm install
 npm start
 ```
 
-服务默认将在 `http://localhost:3001` 启动。
+将 `upscayl-bin.exe` 及其 DLL 放入 `bin/`，将模型的同名 `.bin` 和 `.param` 放入 `models/`。服务默认监听 `http://127.0.0.1:3001`。
 
 可选环境变量：
 
 - `PORT`: Upscayl API 监听端口，默认 `3001`
-- `PUBLIC_BASE_URL`: 返回下载链接时使用的公开地址，默认 `http://localhost:<PORT>`
+- `HOST` 指定监听地址，默认 `127.0.0.1`
+- `PUBLIC_BASE_URL` 指定下载链接使用的地址，默认取 `http://<HOST>:<PORT>`
 
 如果由 OpenLovart 主站代理访问，建议主项目通过 `UPSCAYL_API_BASE_URL` 指向该服务，例如：
 
@@ -60,8 +61,7 @@ GET /api/health
 ```json
 {
   "status": "ok",
-  "gpu": "NVIDIA GeForce RTX 3080",
-  "models": ["upscayl-standard-4x", "ultrasharp-4x", ...]
+  "models": ["upscayl-standard-4x", "upscayl-lite-4x", "high-fidelity-4x", "remacri-4x", "ultramix-balanced-4x", "ultrasharp-4x", "digital-art-4x"]
 }
 ```
 
@@ -78,8 +78,8 @@ GET /api/models
 {
   "status": "success",
   "data": [
-    { "id": "upscayl-standard-4x", "name": "upscayl standard (4x)", "scale": 4 },
-    { "id": "ultrasharp-4x", "name": "ultrasharp (4x)", "scale": 4 }
+    { "id": "upscayl-standard-4x", "scale": 4 },
+    { "id": "ultrasharp-4x", "scale": 4 }
   ]
 }
 ```
@@ -113,7 +113,7 @@ Content-Type: multipart/form-data
 |------|------|------|------|
 | image | File | ✅ | 图片文件 (JPG/PNG/WEBP) |
 | model | string | ❌ | 模型 ID，默认 `upscayl-standard-4x` |
-| scale | number | ❌ | 放大倍数，默认 `4` |
+| scale | number | ❌ | 放大倍数可选 `2`、`3`、`4`，默认 `4` |
 | format | string | ❌ | 输出格式: `png`/`jpg`/`webp`，默认 `png` |
 | compression | number | ❌ | 压缩率 0-100，默认 `0` |
 
@@ -122,17 +122,16 @@ Content-Type: multipart/form-data
 {
   "status": "success",
   "data": {
-    "fileName": "abc123_upscaled.png",
-    "fileSize": 1048576,
-    "downloadUrl": "/outputs/abc123_upscaled.png",
-    "fullUrl": "http://localhost:3000/outputs/abc123_upscaled.png"
+    "fileName": "abc123_up.png",
+    "downloadUrl": "/outputs/abc123_up.png",
+    "fullUrl": "http://127.0.0.1:3001/outputs/abc123_up.png"
   }
 }
 ```
 
 **cURL 示例:**
 ```bash
-curl -X POST http://localhost:3000/api/upscale \
+curl -X POST http://127.0.0.1:3001/api/upscale \
   -F "image=@photo.jpg" \
   -F "model=ultrasharp-4x" \
   -F "format=png"
@@ -166,7 +165,6 @@ Content-Type: application/json
   "status": "success",
   "data": {
     "image": "data:image/png;base64,iVBORw0KGgoAAAANS...",
-    "format": "png",
     "size": 2097152
   }
 }
@@ -190,8 +188,7 @@ Content-Type: multipart/form-data
 {
   "status": "success",
   "data": {
-    "taskId": "550e8400-e29b-41d4-a716-446655440000",
-    "message": "任务已开始处理"
+    "taskId": "550e8400-e29b-41d4-a716-446655440000"
   }
 }
 ```
@@ -212,9 +209,7 @@ GET /api/task/:taskId
     "id": "550e8400-e29b-41d4-a716-446655440000",
     "status": "completed",
     "progress": 100,
-    "outputFileName": "550e8400_upscaled.png",
-    "downloadUrl": "/outputs/550e8400_upscaled.png",
-    "fullUrl": "http://localhost:3000/outputs/550e8400_upscaled.png"
+    "downloadUrl": "/outputs/550e8400-e29b-41d4-a716-446655440000_up.png"
   }
 }
 ```
@@ -235,7 +230,7 @@ GET /api/task/:taskId
 async function upscaleCanvasImage(canvas) {
   const base64 = canvas.toDataURL('image/png');
   
-  const response = await fetch('http://localhost:3000/api/upscale/base64', {
+  const response = await fetch('http://127.0.0.1:3001/api/upscale/base64', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -326,7 +321,7 @@ app.use(cors({
        server_name api.yoursite.com;
        
        location / {
-           proxy_pass http://127.0.0.1:3000;
+           proxy_pass http://127.0.0.1:3001;
            proxy_http_version 1.1;
            client_max_body_size 50M;
        }

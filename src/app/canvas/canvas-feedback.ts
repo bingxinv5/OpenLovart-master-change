@@ -68,13 +68,13 @@ export function useCanvasFeedback({
         });
     }, [elements, pan, scale, setPan, setSelectedIds]);
 
-    const focusCanvasElement = useCallback((elementId: string) => {
+    const focusCanvasElement = useCallback((elementId: string, options?: { select?: boolean }) => {
         const target = elements.find((element) => element.id === elementId);
         if (!target) {
             return;
         }
 
-        setSelectedIds([elementId]);
+        if (options?.select !== false) setSelectedIds([elementId]);
         setPan(getCenteredPanForElement(target, scale));
         scheduleResultHighlight({
             elementId,

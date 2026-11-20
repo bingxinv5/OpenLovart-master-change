@@ -27,6 +27,19 @@ const WORLD_PADDING = 250;
 const MINIMAP_W = 218;
 const MINIMAP_H = 148;
 
+function prepareMinimapCanvas(canvas: HTMLCanvasElement, pixelRatio: number) {
+    const width = Math.round(MINIMAP_W * pixelRatio);
+    const height = Math.round(MINIMAP_H * pixelRatio);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+        ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H);
+    }
+    return ctx;
+}
+
 type MinimapPalette = {
     canvasBg: string;
     gridDot: string;
@@ -115,6 +128,7 @@ export const CanvasMinimap = React.memo(function CanvasMinimap({
     const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
     const [isDragging, setIsDragging] = useState(false);
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const mapRef = useRef<HTMLCanvasElement>(null);
     const isDraggingRef = useRef(false);
     const containerRef = useRef<HTMLDivElement>(null);
     const rafRef = useRef(0);
@@ -122,6 +136,7 @@ export const CanvasMinimap = React.memo(function CanvasMinimap({
     const hoverRafRef = useRef(0);
     const pendingHoverPosRef = useRef<{ x: number; y: number } | null>(null);
     const palette = MINIMAP_PALETTES[canvasTheme];
+    const pixelRatio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
     const minimapPositionCss = useMemo(
         () => `.canvas-minimap-position { right: ${(rightOffset ?? 0) + 4}px; }`,
         [rightOffset],
@@ -179,32 +194,14 @@ export const CanvasMinimap = React.memo(function CanvasMinimap({
         }
     }, [palette]);
 
-    /* ── Canvas rendering ── */
+    /* Draw the map when its contents or world-to-map projection changes. */
     useEffect(() => {
-        const canvas = canvasRef.current;
+        const canvas = mapRef.current;
         if (!canvas || collapsed) return;
 
-        if (isPanning) {
-            const now = performance.now();
-            if (now - lastPanDrawAtRef.current < 96) {
-                return;
-            }
-            lastPanDrawAtRef.current = now;
-        } else {
-            lastPanDrawAtRef.current = 0;
-        }
-
-        if (rafRef.current) cancelAnimationFrame(rafRef.current);
-
-        rafRef.current = requestAnimationFrame(() => {
-            const ctx = canvas.getContext('2d');
+        const frame = requestAnimationFrame(() => {
+            const ctx = prepareMinimapCanvas(canvas, pixelRatio);
             if (!ctx) return;
-
-            const dpr = window.devicePixelRatio || 1;
-            canvas.width = MINIMAP_W * dpr;
-            canvas.height = MINIMAP_H * dpr;
-            ctx.scale(dpr, dpr);
-            ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H);
 
             /* Background */
             ctx.fillStyle = palette.canvasBg;
@@ -282,7 +279,25 @@ export const CanvasMinimap = React.memo(function CanvasMinimap({
                 ctx.restore();
             }
 
-            /* ── Viewport ── */
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [collapsed, elements, elColor, mapScale, palette, pixelRatio, selectedSet, toMX, toMY]);
+
+    /* The viewport and hover crosshair move independently of the map. */
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || collapsed) return;
+        if (isPanning) {
+            const now = performance.now();
+            if (now - lastPanDrawAtRef.current < 96) return;
+            lastPanDrawAtRef.current = now;
+        } else {
+            lastPanDrawAtRef.current = 0;
+        }
+
+        rafRef.current = requestAnimationFrame(() => {
+            const ctx = prepareMinimapCanvas(canvas, pixelRatio);
+            if (!ctx) return;
             const vl = -pan.x / scale, vt = -pan.y / scale;
             const vW = viewportSize.width / scale, vH = viewportSize.height / scale;
             const vx = toMX(vl), vy = toMY(vt), vw = vW * mapScale, vh = vH * mapScale;
@@ -349,7 +364,7 @@ export const CanvasMinimap = React.memo(function CanvasMinimap({
         });
 
         return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-    }, [elements, pan, scale, viewportSize, selectedSet, collapsed, toMX, toMY, mapScale, elColor, hoverPos, hovered, isDragging, palette, isPanning]);
+    }, [pan, scale, viewportSize, collapsed, toMX, toMY, mapScale, hoverPos, hovered, isDragging, palette, pixelRatio, isPanning]);
 
     /* ── Navigation ── */
     const navigateTo = useCallback((clientX: number, clientY: number) => {
@@ -507,10 +522,18 @@ export const CanvasMinimap = React.memo(function CanvasMinimap({
                            relative canvas-minimap-size"
             >
                 <canvas
+                    ref={mapRef}
+                    width={MINIMAP_W}
+                    height={MINIMAP_H}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 top-0"
+                    style={{ width: MINIMAP_W, height: MINIMAP_H }}
+                />
+                <canvas
                     ref={canvasRef}
                     width={MINIMAP_W}
                     height={MINIMAP_H}
-                    className={`canvas-minimap-canvas ${isDragging ? 'cursor-grabbing' : 'cursor-crosshair'}`}
+                    className={`canvas-minimap-canvas relative ${isDragging ? 'cursor-grabbing' : 'cursor-crosshair'}`}
                     onMouseDown={handleMouseDown}
                     onMouseMove={handleCanvasMouseMove}
                     onMouseUp={handleMouseUp}

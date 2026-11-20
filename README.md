@@ -52,7 +52,9 @@ OpenLovart 是一个面向图片、视频和分镜生产链路的 AI 画布工�
 npm install
 ```
 
-如果需要启用分镜切割 AI 放大，还需要在 `upscayl-api/` 下安装依赖，并准备本机模型与可执行文件。源码仓库不会提交这些本地资源，详见 [GITHUB_PUBLISHING.md](./GITHUB_PUBLISHING.md)。
+如需启用分镜切割 AI 放大，请在 `upscayl-api/` 下安装依赖，并准备本机模型与可执行文件。详见 [Upscayl 服务说明](./upscayl-api/README.md)。
+
+视频转码使用服务进程 `PATH` 中的 `ffmpeg`。可在启动服务的终端运行 `ffmpeg -version` 检查。
 
 ### 2. 配置环境变量
 
@@ -178,7 +180,7 @@ upscayl-api/           # 独立 Upscayl API 服务源码
 ## 重要说明
 
 - 当前仓库默认不是 Clerk + Supabase 云端部署版本
-- `useSupabase()` 目前返回的是本地 `localDb` 兼容层，而不是 Supabase SDK
+- `useLocalDb()` 返回使用 IndexedDB 的 `localDb` 客户端
 - `AuthProvider` 当前使用 mock provider，便于无外部依赖的本地开发和演示
 - 仓库中的部分旧文档仍保留历史云端架构背景，请优先以 README 与当前指南为准
 

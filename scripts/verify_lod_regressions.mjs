@@ -25,9 +25,9 @@ const checks = [
       && workbenchImageSource.includes("getPreviewRequestPixels(previewDisplayPixels, canvasScale)"),
   },
   {
-    name: 'final 继续使用 stableCanvasScale',
-    ok: workbenchImageSource.includes("getPriorityFinalRequestPixels(finalDisplayPixels, stableCanvasScale)")
-      && workbenchImageSource.includes("getFinalRequestPixels(finalDisplayPixels, stableCanvasScale)"),
+    name: 'final 按当前画布缩放计算目标像素',
+    ok: workbenchImageSource.includes("getPriorityFinalRequestPixels(finalDisplayPixels, canvasScale)")
+      && workbenchImageSource.includes("getFinalRequestPixels(finalDisplayPixels, canvasScale)"),
   },
   {
     name: 'priority final 在极低缩放时提升到 512',

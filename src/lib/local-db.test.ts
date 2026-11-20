@@ -58,7 +58,86 @@ beforeEach(async () => {
 });
 
 describe('local-db read failures', () => {
-  it('retains attached storyboard images during local image garbage collection', async () => {
+  it('copies a large canvas and supports asynchronous and early-stopping page consumers', async () => {
+    installFakeIndexedDb();
+    const { localDb, elementStore } = await import('./local-db');
+    const { duplicateCanvasProject } = await import('@/app/canvas/project-storage');
+    await localDb.from('projects').insert({ id: 'source', title: 'Source' });
+    const rows = Array.from({ length: 361 }, (_, index) => ({
+      project_id: 'source', element_data: { id: String(index), type: 'text' },
+    }));
+    await elementStore.put(rows);
+    await duplicateCanvasProject({ database: localDb, sourceProjectId: 'source', newProjectId: 'copy', newTitle: 'Copy' });
+    const original = await elementStore.getAllByProject('source');
+    expect(await elementStore.getAllByProject('copy')).toEqual(original.map(row => ({ ...row, project_id: 'copy' })));
+    expect(original).toHaveLength(rows.length);
+    await elementStore.cursorByProject('source', 100, async page => {
+      await elementStore.put(page.map(row => ({ ...row, project_id: 'paged' })));
+    });
+    expect(await elementStore.countByProject('paged')).toBe(rows.length);
+    const batches: number[] = [];
+    await elementStore.cursorByProject('source', 100, batch => {
+      batches.push(batch.length);
+      return false;
+    });
+    expect(batches).toEqual([100]);
+  });
+
+  it('rolls back the project header and every element when a canvas write fails', async () => {
+    installFakeIndexedDb();
+    const { localDb, elementStore } = await import('./local-db');
+    await localDb.saveCanvas('create', 'p', { title: 'Original' }, [{ id: 'keep' }]);
+    const uncloneable = { id: 'bad', value: () => 1 };
+    await expect(localDb.saveCanvas('update', 'p', { title: 'Partial' }, [{ id: 'partial' }, uncloneable], ['keep'])).rejects.toThrow();
+    expect((await localDb.from('projects').select('*').eq('id', 'p').single()).data).toMatchObject({ title: 'Original' });
+    expect(await elementStore.getAllByProject('p')).toEqual([{ project_id: 'p', element_data: { id: 'keep' } }]);
+    await expect(localDb.duplicateCanvas('missing', 'copy', 'Copy')).rejects.toThrow();
+    await expect(localDb.saveCanvas('update', 'missing', {}, [{ id: 'orphan' }])).rejects.toThrow();
+    expect(await elementStore.countByProject('missing')).toBe(0);
+  });
+
+  it('applies all filters to element updates and deletes', async () => {
+    installFakeIndexedDb();
+    const { localDb, elementStore } = await import('./local-db');
+    await elementStore.put(['a', 'b'].map(id => ({ id, project_id: 'p', element_data: { id } })));
+    const query = () => localDb.from('canvas_elements');
+    expect((await query().update({ flag: true }).eq('project_id', 'p').filter('element_data->>id', 'neq', 'a')).error).toBeNull();
+    expect((await elementStore.getByKey('p', 'a'))?.flag).toBeUndefined();
+    expect((await query().delete().eq('project_id', 'p').eq('flag', true)).error).toBeNull();
+    expect(await elementStore.getAllByProject('p')).toEqual([{ id: 'a', project_id: 'p', element_data: { id: 'a' } }]);
+  });
+
+  it('recovers existing rows omitted from a legacy chunk manifest', async () => {
+    installFakeIndexedDb();
+    const { elementStore } = await import('./local-db');
+    const { loadCanvasProjectRowsByManifest } = await import('@/app/canvas/project-storage');
+    await elementStore.put(['a', 'b'].map(id => ({ project_id: 'p', element_data: { id } })));
+    const rows = await loadCanvasProjectRowsByManifest('p', [{ id: 'root', label: 'root', elementCount: 2, elementIds: ['a', 'missing'] }]);
+    expect(rows.map(row => row.element_data.id)).toEqual(['a', 'b']);
+  });
+
+  it('includes legacy localStorage elements in the first project load', async () => {
+    const row = { project_id: 'legacy', element_data: { id: 'old-image', type: 'image' } };
+    installFakeIndexedDb(createLocalStorage({
+      lovart_db_projects: JSON.stringify([{ id: 'legacy', title: 'Legacy' }]),
+      lovart_db_canvas_elements: JSON.stringify([row]),
+    }));
+    const { localDb, elementStore } = await import('./local-db');
+    const { data } = await localDb.from('projects').select('*').eq('id', 'legacy').single();
+    expect(data).toMatchObject({ id: 'legacy' });
+    expect(await elementStore.getAllByProject('legacy')).toEqual([row]);
+  });
+
+  it('preserves the source table when a legacy canvas row cannot be migrated', async () => {
+    const raw = JSON.stringify([{ project_id: 'legacy', element_data: { type: 'image' } }]);
+    const storage = installFakeIndexedDb(createLocalStorage({ lovart_db_canvas_elements: raw }));
+    const { elementStore } = await import('./local-db');
+    await expect(elementStore.getAllByProject('legacy')).rejects.toThrow();
+    expect(storage.getItem('lovart_db_canvas_elements')).toBe(raw);
+    expect(storage.getItem('lovart_db_migrated')).toBeNull();
+  });
+
+  it('retains attached storyboard images and generator references during local image garbage collection', async () => {
     installFakeIndexedDb();
     const { elementStore } = await import('./local-db');
     await elementStore.put([{ project_id: 'project-animation', element_data: {
@@ -66,8 +145,14 @@ describe('local-db read failures', () => {
         { content: 'imgref://storyboard', mimeType: 'image/png' },
         { content: 'https://example.com/remote.png' },
       ],
+      savedReferenceImage: 'imgref://legacy',
+      savedReferenceImages: JSON.stringify(['imgref://reference', 'https://example.com/image.png']),
+      savedFrameImages: JSON.stringify([{ image: 'imgref://frame' }]),
+      flowReferenceImages: JSON.stringify(['imgref://flow', 'imgref://reference']),
     } }]);
-    expect(new Set(await elementStore.collectAllImageRefs())).toEqual(new Set(['imgref://animation', 'imgref://storyboard']));
+    expect(new Set(await elementStore.collectAllImageRefs())).toEqual(new Set([
+      'imgref://animation', 'imgref://storyboard', 'imgref://legacy', 'imgref://reference', 'imgref://frame', 'imgref://flow',
+    ]));
   });
   afterEach(async () => {
     vi.restoreAllMocks();

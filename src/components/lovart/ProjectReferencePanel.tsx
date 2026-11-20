@@ -1,14 +1,16 @@
-"use client";
+'use client';
 
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Bookmark, CheckSquare, Copy, Image as ImageIcon, LocateFixed, Square, Trash2 } from 'lucide-react';
-import { WorkbenchImage } from './WorkbenchImage';
-import { PanelShell, PanelBadge } from './PanelShell';
 import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
+import { PanelShell, PanelBadge, PanelCleanupMenu, type PanelComparison } from './PanelShell';
+import { PanelAssetAction, PanelAssetRow, copyPanelAssetText, formatPanelAssetTime } from './PanelAssetRow';
+import { WorkbenchImage } from './WorkbenchImage';
 
 interface ProjectReferencePanelProps {
     items: ProjectReferenceImageItem[];
     onClose?: () => void;
+    comparison?: PanelComparison;
     onInsertItem: (item: ProjectReferenceImageItem) => void;
     onInsertItems?: (items: ProjectReferenceImageItem[]) => void;
     onLocateSource?: (item: ProjectReferenceImageItem) => void;
@@ -17,19 +19,10 @@ interface ProjectReferencePanelProps {
     onClearAll?: () => void;
 }
 
-function formatRelativeTime(timestamp: number) {
-    const diff = Date.now() - timestamp;
-    const minutes = Math.max(1, Math.round(diff / 60000));
-    if (minutes < 60) return `${minutes} 分钟前`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return `${hours} 小时前`;
-    const days = Math.round(hours / 24);
-    return `${days} 天前`;
-}
-
 export function ProjectReferencePanel({
     items,
     onClose,
+    comparison,
     onInsertItem,
     onInsertItems,
     onLocateSource,
@@ -39,16 +32,12 @@ export function ProjectReferencePanel({
 }: ProjectReferencePanelProps) {
     const [selectMode, setSelectMode] = useState(false);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
-
-    const selectedItems = useMemo(() => items.filter((item) => selectedIds.includes(item.id)), [items, selectedIds]);
-    const allSelected = items.length > 0 && selectedIds.length === items.length;
+    const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+    const selectedItems = useMemo(() => items.filter((item) => selectedIdSet.has(item.id)), [items, selectedIdSet]);
+    const allSelected = items.length > 0 && selectedItems.length === items.length;
 
     const toggleItem = (id: string) => {
-        setSelectedIds((prev) => prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id]);
-    };
-
-    const toggleSelectAll = () => {
-        setSelectedIds((prev) => prev.length === items.length ? [] : items.map((item) => item.id));
+        setSelectedIds((previous) => previous.includes(id) ? previous.filter((itemId) => itemId !== id) : [...previous, id]);
     };
 
     const exitSelectMode = () => {
@@ -61,174 +50,114 @@ export function ProjectReferencePanel({
         if (onInsertItems) {
             onInsertItems(selectedItems);
         } else {
-            selectedItems.forEach((item) => onInsertItem(item));
+            selectedItems.forEach(onInsertItem);
         }
-        setSelectedIds([]);
-        setSelectMode(false);
+        exitSelectMode();
     };
 
     const handleBatchDelete = () => {
         if (selectedItems.length === 0 || !onDeleteItems) return;
         onDeleteItems(selectedItems);
-        setSelectedIds([]);
-        setSelectMode(false);
+        exitSelectMode();
     };
 
     return (
         <PanelShell
+            data-testid="project-reference-panel"
             icon={<Bookmark size={12} />}
             title="项目参考库"
             badge={<PanelBadge>{items.length}</PanelBadge>}
             onClose={onClose}
-            actions={
+            comparison={comparison}
+            actions={items.length > 0 ? (
                 <>
-                    {items.length > 0 && (
-                        <button
-                            type="button"
-                            onClick={() => selectMode ? exitSelectMode() : setSelectMode(true)}
-                            className={`flex h-6 items-center rounded-md px-1.5 text-[11px] font-medium transition-colors ${selectMode ? 'bg-blue-50 text-blue-600' : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'}`}
-                        >
-                            {selectMode ? '完成' : '选择'}
-                        </button>
-                    )}
-                    {onClearAll && items.length > 0 && (
-                        <button
-                            type="button"
-                            onClick={onClearAll}
-                            className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
-                            title="清空项目参考库"
-                        >
-                            <Trash2 size={13} />
-                        </button>
-                    )}
-                </>
-            }
-        >
-            {selectMode && items.length > 0 && (
-                <div className="flex items-center justify-between border-b border-slate-100 px-3 py-1.5">
                     <button
                         type="button"
-                        onClick={toggleSelectAll}
-                        data-testid="project-reference-select-all"
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-800"
+                        aria-pressed={selectMode}
+                        onClick={() => selectMode ? exitSelectMode() : setSelectMode(true)}
+                        className="canvas-dock-control"
                     >
-                        {allSelected ? <CheckSquare size={12} /> : <Square size={12} />}
+                        {selectMode ? '完成' : '选择'}
+                    </button>
+                    {!selectMode && onClearAll && <PanelCleanupMenu label="清空项目参考库" onClear={onClearAll} />}
+                </>
+            ) : undefined}
+        >
+            {selectMode && items.length > 0 && (
+                <div className="canvas-dock-controls flex flex-wrap items-center justify-between gap-1" data-testid="project-reference-batch-toolbar">
+                    <button
+                        type="button"
+                        onClick={() => setSelectedIds(allSelected ? [] : items.map((item) => item.id))}
+                        data-testid="project-reference-select-all"
+                        aria-pressed={allSelected}
+                        className="canvas-dock-control"
+                    >
+                        {allSelected ? <CheckSquare size={13} aria-hidden="true" /> : <Square size={13} aria-hidden="true" />}
                         {allSelected ? '取消全选' : '全选'}
                     </button>
-                    {selectedIds.length > 0 && (
-                        <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] font-medium text-slate-500">{selectedIds.length} 项</span>
-                            {onDeleteItems && (
-                                <button
-                                    type="button"
-                                    onClick={handleBatchDelete}
-                                    data-testid="project-reference-batch-delete"
-                                    className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-red-500 hover:bg-red-50"
-                                >
-                                    移出
+                    <div className="flex items-center gap-1">
+                        <span className="canvas-dock-asset-meta tabular-nums" role="status">已选 {selectedItems.length} 项</span>
+                        {selectedItems.length > 0 && (
+                            <>
+                                {onDeleteItems && (
+                                    <button type="button" onClick={handleBatchDelete} data-testid="project-reference-batch-delete" className="canvas-dock-control canvas-dock-danger">
+                                        移出
+                                    </button>
+                                )}
+                                <button type="button" onClick={handleBatchInsert} className="canvas-dock-control bg-[var(--canvas-hover-strong)]">
+                                    回流
                                 </button>
-                            )}
-                            <button
-                                type="button"
-                                onClick={handleBatchInsert}
-                                className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-slate-700"
-                            >
-                                回流
-                            </button>
-                        </div>
-                    )}
+                            </>
+                        )}
+                    </div>
                 </div>
             )}
 
-            <div className="panel-scroll flex-1 overflow-y-auto px-2 py-1.5">
+            <div className="canvas-dock-list" data-testid="project-reference-scroll">
                 {items.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center text-[12px] text-slate-400">
-                        当前项目还没有沉淀参考图
-                    </div>
-                ) : (
-                    <div className="space-y-0.5">
-                        {items.map((item) => (
-                            <div
-                                key={item.id}
-                                className={`group relative flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors ${selectedIds.includes(item.id) ? 'bg-blue-50' : 'hover:bg-slate-50'}`}
-                            >
-                                {selectMode && (
-                                    <button
-                                        type="button"
-                                        onClick={() => toggleItem(item.id)}
-                                        data-testid={`project-reference-select-${item.id}`}
-                                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${selectedIds.includes(item.id) ? 'border-blue-500 bg-blue-500 text-white' : 'border-slate-300 bg-white hover:border-slate-400'}`}
-                                    >
-                                        {selectedIds.includes(item.id) && <CheckSquare size={10} />}
-                                    </button>
-                                )}
-                                <WorkbenchImage
-                                    content={item.image}
-                                    alt={item.label}
-                                    containerClassName="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white"
-                                    imageClassName="rounded-lg"
-                                    fit="cover"
-                                    showSurface={false}
-                                />
-                                <div className="min-w-0 flex-1">
-                                    <div className="truncate text-[12px] font-medium text-slate-800">{item.label}</div>
-                                    <div className="truncate text-[11px] text-slate-400">
-                                        {item.prompt ? item.prompt.slice(0, 40) : '未记录提示词'}
-                                        <span className="ml-1.5">{formatRelativeTime(item.lastUsedAt || item.createdAt)}</span>
+                    <p className="canvas-dock-empty">暂无参考图</p>
+                ) : items.map((item) => {
+                    const prompt = item.prompt?.trim();
+                    const title = item.label?.trim() || prompt || '参考图';
+                    const selected = selectedIdSet.has(item.id);
+                    const canLocate = onLocateSource && item.sourceElementId;
+                    return (
+                        <PanelAssetRow
+                            key={item.id}
+                            title={title}
+                            caption={formatPanelAssetTime(item.lastUsedAt || item.createdAt)}
+                            thumbnail={<WorkbenchImage content={item.image} alt={title} containerClassName="canvas-dock-asset-thumbnail" fit="cover" showSurface={false} />}
+                            selected={selectMode && selected}
+                            selection={selectMode ? (
+                                <button
+                                    type="button"
+                                    onClick={() => toggleItem(item.id)}
+                                    data-testid={'project-reference-select-' + item.id}
+                                    aria-label={'选择' + title}
+                                    aria-pressed={selected}
+                                    className="canvas-dock-icon-button"
+                                >
+                                    {selected ? <CheckSquare size={15} aria-hidden="true" /> : <Square size={15} aria-hidden="true" />}
+                                </button>
+                            ) : undefined}
+                            actions={!selectMode ? (
+                                <PanelAssetAction title="回流画布" onClick={() => onInsertItem(item)}>
+                                    <ImageIcon size={14} aria-hidden="true" />
+                                </PanelAssetAction>
+                            ) : undefined}
+                            details={!selectMode && (prompt || canLocate || onDeleteItem) ? (
+                                <>
+                                    {prompt && prompt !== title && <p className="canvas-dock-asset-meta whitespace-pre-wrap">{prompt}</p>}
+                                    <div className="canvas-dock-filter-row">
+                                        {prompt && <button type="button" title="复制提示词" onClick={() => copyPanelAssetText(prompt)} className="canvas-dock-control"><Copy size={12} aria-hidden="true" />复制提示词</button>}
+                                        {canLocate && <button type="button" title="定位来源" onClick={() => onLocateSource(item)} className="canvas-dock-control"><LocateFixed size={12} aria-hidden="true" />定位来源</button>}
+                                        {onDeleteItem && <button type="button" title="移出参考库" onClick={() => onDeleteItem(item)} className="canvas-dock-control canvas-dock-danger"><Trash2 size={12} aria-hidden="true" />移出</button>}
                                     </div>
-                                </div>
-                                {!selectMode && (
-                                    <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-md bg-white/95 px-0.5 shadow-sm ring-1 ring-slate-100 opacity-0 transition-opacity group-hover:opacity-100">
-                                        {item.prompt && (
-                                            <button
-                                                type="button"
-                                                onClick={async () => {
-                                                    try {
-                                                        await navigator.clipboard.writeText(item.prompt || '');
-                                                    } catch {
-                                                        // Ignore clipboard failures.
-                                                    }
-                                                }}
-                                                className="rounded p-1 text-slate-400 hover:text-slate-600"
-                                                title="复制提示词"
-                                            >
-                                                <Copy size={12} />
-                                            </button>
-                                        )}
-                                        {onLocateSource && item.sourceElementId && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onLocateSource(item)}
-                                                className="rounded p-1 text-slate-400 hover:text-slate-600"
-                                                title="定位来源"
-                                            >
-                                                <LocateFixed size={12} />
-                                            </button>
-                                        )}
-                                        {onDeleteItem && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onDeleteItem(item)}
-                                                className="rounded p-1 text-slate-400 hover:text-red-500"
-                                                title="移出参考库"
-                                            >
-                                                <Trash2 size={12} />
-                                            </button>
-                                        )}
-                                        <button
-                                            type="button"
-                                            onClick={() => onInsertItem(item)}
-                                            className="rounded p-1 text-slate-400 hover:text-slate-600"
-                                            title="回流画布"
-                                        >
-                                            <ImageIcon size={12} />
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
-                        ))}
-                    </div>
-                )}
+                                </>
+                            ) : undefined}
+                        />
+                    );
+                })}
             </div>
         </PanelShell>
     );

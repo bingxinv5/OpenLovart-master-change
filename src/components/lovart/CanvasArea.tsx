@@ -9,19 +9,22 @@ import type { AlignmentDirection, DistributionAxis, LayoutSelectionMode } from '
 import { buildCanvasElementIndex } from './canvas-element-index';
 import { buildCanvasRenderPlan } from './canvas-render-plan';
 import { getTopElementAtCanvasPoint } from './canvas-hit-test';
-import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE, clientPointToCanvas, computeFitViewport } from './canvas-viewport-utils';
+import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE, computeFitViewport } from './canvas-viewport-utils';
 import { useCanvasAlignGuides } from './CanvasAlignGuides';
 import { canUseScreenSpaceResizeOverlayForElement } from './ScreenSpaceResizeOverlay';
 import { CanvasContextMenu, useCanvasContextMenu } from './CanvasContextMenu';
 import { resolveMediaPreviewElements, useImageHoverPreview } from './CanvasMediaOverlays';
 import { useCanvasPointerInteraction } from './use-canvas-pointer-interaction';
+import { useCanvasDetailRestore } from './use-canvas-zoom-detail-restore';
+import { CanvasImageLayerQueueContext, createCanvasImageLayerQueue } from './canvas-image-layer-queue';
+import { CANVAS_ZOOM_OVERVIEW_ELEMENT_THRESHOLD } from './canvas-zoom-session';
 import type { CanvasAreaDomains, CanvasRenderMetrics } from './canvas-area-domains';
 import { useCanvasTestEventBridge } from './use-canvas-test-event-bridge';
 import { useCanvasSelectionLayoutActions } from './use-canvas-selection-layout-actions';
 import { useCanvasFrameActions } from './use-canvas-frame-actions';
 import { CanvasAreaViewportOverlays } from './CanvasAreaOverlays';
 import { CanvasAreaContentLayer } from './CanvasAreaContentLayer';
-import { resolveLowZoomOverviewActive } from './CanvasLowZoomOverviewLayer';
+import { LOW_ZOOM_OVERVIEW_ENTER_SCALE, resolveLowZoomOverviewActive } from './CanvasLowZoomOverviewLayer';
 import { CanvasZoomOverviewLayer } from './CanvasZoomOverviewLayer';
 import { observeCanvasImageAnimationMotion } from '@/lib/image-animation-playback';
 import { CanvasAreaHud } from './CanvasAreaHud';
@@ -190,6 +193,7 @@ export const CanvasArea = React.memo(function CanvasArea({
     const { selectedIds, highlightedElementIds = [], onSelect, activeTool, onToolChange } = selection;
     const { elements, overviewElements, onElementChange, onBatchElementChange, onDelete, onAddElement } = elementCRUD;
     const overviewSourceElements = overviewElements ?? elements;
+    const [imageLayerQueue] = useState(createCanvasImageLayerQueue);
     const { canPaste, onCopyElement, onCopySelection, onCutSelection, onPasteAt, onDuplicateSelection } = clipboard;
     const { onGroupSelection, onUngroupSelection, onMergeSelection, onBringForward, onSendBackward, onBringToFront, onSendToBack, onToggleElementsHidden, onToggleElementsLocked, onDeleteSelection } = layout;
     const { onOpenImageGenerator, onOpenVideoGenerator, onGenerateStoryboardSelection, onGenerateStoryboardVideoSelection, onExportStoryboardSelection, generatorSubmittingMap, highlightedResultId, newlyCreatedGeneratorMap } = generator;
@@ -210,7 +214,7 @@ export const CanvasArea = React.memo(function CanvasArea({
         onCancelReferenceConnection,
         onCanvasMouseMove,
         spatialIndex,
-        minimapRightOffset,
+        rightWorkbenchOffset = 0,
         canvasTheme,
         resolvedImageSrcMap,
         onRenderMetricsChange,
@@ -348,11 +352,12 @@ export const CanvasArea = React.memo(function CanvasArea({
     }, []);
 
     const {
-        isDragging, isResizing, resizingElementId, isPanning, isPanMotionActive,
+        isDragging, isResizing, resizingElementId, isPanning, isPanMotionActive, detailPan, detailScale,
+        detailWindow, revealZoomDetail, finishDetailRestore,
         isZoomOverviewActive, zoomCommitCount, isDrawing, isSelecting,
         frameDrawBox, currentPath, dragPreviewState, dropTargetFrameId,
         cancelInertia, commitPanChange, commitScaleChange, commitViewportChange,
-        finishZoomSession, getVisualPan, queueWheelZoom,
+        finishZoomSession, getVisualPan, queueWheelZoom, toCanvasPoint,
         handleMouseDown, handleMouseDownStable, handleResizeStartStable,
         handleScreenSpaceResizeStart, handleMouseMove,
         handleToolbarSelectionMouseDownCapture,
@@ -370,12 +375,12 @@ export const CanvasArea = React.memo(function CanvasArea({
         setQuickEditMarkId, setQuickEditPrompt,
     });
 
-    const [panLowZoomOverviewActive, setPanLowZoomOverviewActive] = useState(false);
+    const [panOverviewLatched, setPanOverviewLatched] = useState(false);
     useEffect(() => {
         let cancelled = false;
         queueMicrotask(() => {
             if (cancelled) return;
-            setPanLowZoomOverviewActive((wasActive) => resolveLowZoomOverviewActive({
+            setPanOverviewLatched((wasActive) => resolveLowZoomOverviewActive({
                 motionActive: isPanMotionActive,
                 scale,
                 wasActive,
@@ -383,6 +388,7 @@ export const CanvasArea = React.memo(function CanvasArea({
         });
         return () => { cancelled = true; };
     }, [isPanMotionActive, scale]);
+    const panLowZoomOverviewActive = isPanMotionActive && panOverviewLatched;
     const lowZoomOverviewActive = panLowZoomOverviewActive || isZoomOverviewActive;
     const isViewportMotionActive = isPanMotionActive || isZoomOverviewActive;
 
@@ -508,14 +514,8 @@ export const CanvasArea = React.memo(function CanvasArea({
     const updateReferenceConnectionDraftPoint = useCallback((clientX: number, clientY: number) => {
         const targetFeedback = resolveReferenceConnectionTargetFeedback(clientX, clientY);
         setReferenceConnectionTargetFeedbackIfChanged(targetFeedback);
-        setReferenceConnectionPoint(clientPointToCanvas({
-            clientX,
-            clientY,
-            rect: outerRef.current?.getBoundingClientRect(),
-            pan,
-            scale,
-        }));
-    }, [pan, resolveReferenceConnectionTargetFeedback, scale, setReferenceConnectionTargetFeedbackIfChanged]);
+        setReferenceConnectionPoint(toCanvasPoint(clientX, clientY));
+    }, [resolveReferenceConnectionTargetFeedback, setReferenceConnectionTargetFeedbackIfChanged, toCanvasPoint]);
 
     const showTransientReferenceConnectionFeedback = useCallback((feedback: ReferenceConnectionTargetFeedback) => {
         clearReferenceConnectionFeedbackTimer();
@@ -543,16 +543,10 @@ export const CanvasArea = React.memo(function CanvasArea({
         setReferenceNodeMenu(null);
         referenceDragStartRef.current = event ? { clientX: event.clientX, clientY: event.clientY } : null;
         if (event) {
-            setReferenceConnectionPoint(clientPointToCanvas({
-                clientX: event.clientX,
-                clientY: event.clientY,
-                rect: outerRef.current?.getBoundingClientRect(),
-                pan,
-                scale,
-            }));
+            setReferenceConnectionPoint(toCanvasPoint(event.clientX, event.clientY));
         }
         onStartReferenceConnection?.(sourceId, port);
-    }, [clearReferenceConnectionFeedbackTimer, onStartReferenceConnection, pan, scale, setReferenceConnectionTargetFeedbackIfChanged]);
+    }, [clearReferenceConnectionFeedbackTimer, onStartReferenceConnection, setReferenceConnectionTargetFeedbackIfChanged, toCanvasPoint]);
 
     const handleCompleteReferenceConnectionFromPort = useCallback((targetId: string, targetPort: CanvasConnectorPort = 'generator-reference-input') => {
         clearReferenceConnectionFeedbackTimer();
@@ -578,13 +572,7 @@ export const CanvasArea = React.memo(function CanvasArea({
         }
 
         const rect = outerRef.current?.getBoundingClientRect();
-        const canvasPoint = clientPointToCanvas({
-            clientX,
-            clientY,
-            rect,
-            pan,
-            scale,
-        });
+        const canvasPoint = toCanvasPoint(clientX, clientY, rect);
         const targetFeedback = resolveReferenceConnectionTargetFeedback(clientX, clientY);
         setReferenceConnectionPoint(targetFeedback?.point ?? canvasPoint);
         const dragStart = referenceDragStartRef.current;
@@ -618,7 +606,7 @@ export const CanvasArea = React.memo(function CanvasArea({
             top: clampMenuPosition(localTop + 12, 12, (rect?.height ?? window.innerHeight) - 190),
             options,
         });
-    }, [elements, handleCompleteReferenceConnectionFromPort, onCancelReferenceConnection, pan, referenceConnectionPort, referenceConnectionSourceId, resolveReferenceConnectionTargetFeedback, scale, showTransientReferenceConnectionFeedback]);
+    }, [elements, handleCompleteReferenceConnectionFromPort, onCancelReferenceConnection, referenceConnectionPort, referenceConnectionSourceId, resolveReferenceConnectionTargetFeedback, showTransientReferenceConnectionFeedback, toCanvasPoint]);
 
     const handleCanvasMouseUpWithReferenceDrop = useCallback((event: React.MouseEvent) => {
         if (!referenceConnectionSourceId) {
@@ -1154,12 +1142,17 @@ export const CanvasArea = React.memo(function CanvasArea({
     };
 
     // ═══ Element index for O(1) lookups and render classifications ═══
+    // While the camera is transient, an approaching chunk may not yet be resident.
+    const detailElements = isPanMotionActive && scale > LOW_ZOOM_OVERVIEW_ENTER_SCALE && elements.length < overviewSourceElements.length
+        ? overviewSourceElements : elements;
+    const elementIndex = useMemo(() => buildCanvasElementIndex(detailElements), [detailElements]);
+    const residentIds = useMemo(() => detailElements === elements ? undefined : new Set(elements.map(el => el.id)), [detailElements, elements]);
     const {
         elementMap,
         connectorElements,
         frameChildCounts,
         hiddenElementIds,
-    } = useMemo(() => buildCanvasElementIndex(elements), [elements]);
+    } = elementIndex;
 
     const contextTargetIds = useMemo(() => {
         if (!contextMenu?.targetElementId) return selectedIds;
@@ -1342,19 +1335,24 @@ export const CanvasArea = React.memo(function CanvasArea({
     // ═══ Viewport culling + virtualization for large canvas performance ═══
     // 视口外元素按缩放动态裁剪；交互中进一步收紧节点上限，减少大画布掉帧。
     const viewportRenderPlan = useMemo(() => buildCanvasRenderPlan({
-        elements,
+        elements: detailElements,
+        elementIndex,
+        residentIds,
         selectedIds,
-        pan,
-        scale,
+        pan: detailPan,
+        scale: detailScale,
         viewportSize,
         spatialIndex,
         isDragging,
         isPanning: isViewportMotionActive,
         isResizing,
         isSelecting,
-    }), [elements, isDragging, isResizing, isSelecting, isViewportMotionActive, pan, scale, selectedIds, spatialIndex, viewportSize]);
+    }), [detailElements, detailPan, detailScale, elementIndex, isDragging, isResizing, isSelecting, isViewportMotionActive, residentIds, selectedIds, spatialIndex, viewportSize]);
 
-    const visibleElements = viewportRenderPlan.visibleElements;
+    const { visibleElements, showPanBackdrop, showZoomBackdrop } = useCanvasDetailRestore(
+        viewportRenderPlan.visibleElements, detailWindow, detailPan, detailScale, viewportSize,
+        selectedIds, revealZoomDetail, finishDetailRestore,
+    );
     const overviewElementCount = useMemo(
         () => lowZoomOverviewActive ? overviewSourceElements.filter((element) => !element.hidden).length : 0,
         [lowZoomOverviewActive, overviewSourceElements],
@@ -1404,10 +1402,12 @@ export const CanvasArea = React.memo(function CanvasArea({
         visibleElementsRef.current = visibleElements;
     }, [visibleElements]);
 
+    const heldIds = detailWindow && !detailWindow.restoring ? detailWindow.retainedIds : null;
     const visibleConnectorElements = useMemo(() => {
-        const visibleElementIds = new Set(visibleElements.map((element) => element.id));
-        return connectorElements.filter((connector) => visibleElementIds.has(connector.id));
-    }, [connectorElements, visibleElements]);
+        // Connectors restore immediately and keep their geometry while image batches arrive.
+        const visibleIds = new Set(viewportRenderPlan.visibleElements.filter(el => el.type === 'connector').map(el => el.id));
+        return connectorElements.filter(el => visibleIds.has(el.id) && (!heldIds || heldIds.has(el.id)));
+    }, [connectorElements, viewportRenderPlan.visibleElements, heldIds]);
 
     /** Pre-sorted render list: frames first, then non-frame/non-connector */
     const renderElements = useMemo(() => {
@@ -1422,11 +1422,13 @@ export const CanvasArea = React.memo(function CanvasArea({
 
     const renderZIndexById = useMemo(() => {
         const zIndexMap = new Map<string, number>();
-        renderElements.forEach((el, index) => {
-            zIndexMap.set(el.id, index + 1);
-        });
+        let frame = 0;
+        let node = overviewSourceElements.filter(el => !el.hidden && el.type === 'frame').length;
+        for (const el of overviewSourceElements) {
+            if (!el.hidden && el.type !== 'connector') zIndexMap.set(el.id, el.type === 'frame' ? ++frame : ++node);
+        }
         return zIndexMap;
-    }, [renderElements]);
+    }, [overviewSourceElements]);
 
     const canGenerateFromImage = !!onConnectFlow;
 
@@ -1503,6 +1505,8 @@ export const CanvasArea = React.memo(function CanvasArea({
     const singleSelectionResizeOverlay = useMemo(() => {
         if (
             selectedIds.length !== 1
+            || isPanMotionActive
+            || (detailWindow && !detailWindow.restoring)
             || isDrawing
             || isDragging
             || isResizing
@@ -1527,7 +1531,7 @@ export const CanvasArea = React.memo(function CanvasArea({
             width: width * scale,
             height: height * scale,
         };
-    }, [isDragging, isDrawing, isResizing, pan.x, pan.y, scale, selectedElement, selectedIds.length]);
+    }, [isDragging, isDrawing, isPanMotionActive, isResizing, detailWindow, pan.x, pan.y, scale, selectedElement, selectedIds.length]);
 
     return (
         <div
@@ -1537,6 +1541,8 @@ export const CanvasArea = React.memo(function CanvasArea({
             data-visual-scale={scale.toFixed(4)}
             data-pan-x={Math.round(pan.x)}
             data-pan-y={Math.round(pan.y)}
+            data-render-pan-x={Math.round(detailPan.x)}
+            data-render-pan-y={Math.round(detailPan.y)}
             data-visual-pan-x={Math.round(pan.x)}
             data-visual-pan-y={Math.round(pan.y)}
             data-visible-elements={visibleElements.length}
@@ -1552,6 +1558,8 @@ export const CanvasArea = React.memo(function CanvasArea({
             data-is-pan-motion-active={isPanMotionActive ? 'true' : 'false'}
             data-zoom-commit-count={zoomCommitCount}
             data-pan-render-mode={lowZoomOverviewActive ? 'overview' : 'detailed'}
+            data-zoom-backdrop={showZoomBackdrop || undefined}
+            data-detail-restoring={detailWindow?.restoring || undefined}
             data-overview-elements={overviewElementCount}
             // The camera owns scrolling; browser focus must not scroll the oversized world behind its overlays.
             className={`canvas-area-surface w-full h-full relative overflow-clip ${isPanning ? 'is-panning' : canvasSelectMode ? 'cursor-crosshair' : activeTool === 'hand' ? 'cursor-grab' : activeTool === 'draw' ? 'cursor-crosshair' : activeTool === 'mark' ? 'cursor-crosshair' : activeTool === 'frame' ? 'cursor-crosshair' : ''}`}
@@ -1620,7 +1628,7 @@ export const CanvasArea = React.memo(function CanvasArea({
             <CanvasAreaHud
                 {...{
                     canvasSelectMode, onCancelCanvasSelect, hiddenElementIds, onToggleElementsHidden,
-                    selectedIds, selectedElement, scale, pan, isDragging, isResizing,
+                    selectedIds, selectedElement, rightWorkbenchOffset, scale, pan, isDragging, isResizing,
                     isDrawing, isSelecting, storyboardAutoAdvanceEnabled, projectReferenceImages,
                     alignmentActions, distributionActions, equalSpacingActions, layoutSelectionActions,
                     canGenerateStoryboardBatch, canGenerateStoryboardVideoBatch, multiStoryboardGenerateIds,
@@ -1647,26 +1655,6 @@ export const CanvasArea = React.memo(function CanvasArea({
                 onDeleteSelection={deleteSelectionByIds}
             />
 
-            <CanvasAreaContentLayer
-                {...{
-                    containerRef, elementsContainerRef, pan, scale, connectorElements: visibleConnectorElements, elementMap,
-                    renderElements, elements, overviewElements: overviewSourceElements, viewportSize, selectedIds, activeTool, canvasSelectMode, dragPreviewState,
-                    dropTargetFrameId, editingTextId, editingFrameName, editingMarkId, quickEditMarkId,
-                    quickEditPrompt, showFramePresetMenu, showFrameExportMenu, canGenerateFromImage,
-                    frameChildCounts, generatorSubmittingMap, highlightedResultId, newlyCreatedGeneratorMap, highlightedElementIdSet,
-                    isDragging, isPanning: isViewportMotionActive, lowZoomOverviewActive, canvasTheme,
-                    isResizing, resizingElementId, isDrawing, isSelecting, imageDetailRequestVersions,
-                    renderZIndexById, resolvedImageSrcMap, multiReferenceCandidateCount, multiSelectionBounds,
-                    multiSelectionPreviewOffset, currentPath, alignGuides, frameDrawBox, elementHandlersRef,
-                    referenceConnectionSourceId, referenceConnectionPort, referenceConnectionPoint,
-                    referenceConnectionTargetFeedback,
-                    onStartReferenceConnection: handleStartReferenceConnectionFromPort,
-                    onCompleteReferenceConnection: handleCompleteReferenceConnectionFromPort,
-                    onSelectConnector: (connectorId: string) => onSelect([connectorId]),
-                    onDeleteConnector: (connectorId: string) => deleteSelectionByIds([connectorId]),
-                }}
-            />
-
             <CanvasZoomOverviewLayer
                 elements={overviewSourceElements}
                 selectedIds={selectedIds}
@@ -1675,6 +1663,27 @@ export const CanvasArea = React.memo(function CanvasArea({
                 outerRef={outerRef}
                 canvasTheme={canvasTheme}
             />
+            <CanvasImageLayerQueueContext.Provider value={overviewSourceElements.length >= CANVAS_ZOOM_OVERVIEW_ELEMENT_THRESHOLD ? imageLayerQueue : null}>
+                <CanvasAreaContentLayer
+                    {...{
+                        containerRef, elementsContainerRef, outerRef, visualViewportRef, pan: detailPan, scale: detailScale, connectorElements: visibleConnectorElements, elementMap,
+                        renderElements, elements, overviewElements: overviewSourceElements, viewportSize, selectedIds, activeTool, canvasSelectMode, dragPreviewState,
+                        dropTargetFrameId, editingTextId, editingFrameName, editingMarkId, quickEditMarkId,
+                        quickEditPrompt, showFramePresetMenu, showFrameExportMenu, canGenerateFromImage,
+                        frameChildCounts, generatorSubmittingMap, highlightedResultId, newlyCreatedGeneratorMap, highlightedElementIdSet,
+                        isDragging, isPanning: isViewportMotionActive, lowZoomOverviewActive: panLowZoomOverviewActive, showPanBackdrop, canvasTheme,
+                        isResizing, resizingElementId, isDrawing, isSelecting, imageDetailRequestVersions,
+                        renderZIndexById, resolvedImageSrcMap, multiReferenceCandidateCount, multiSelectionBounds,
+                        multiSelectionPreviewOffset, currentPath, alignGuides, frameDrawBox, elementHandlersRef,
+                        referenceConnectionSourceId, referenceConnectionPort, referenceConnectionPoint,
+                        referenceConnectionTargetFeedback,
+                        onStartReferenceConnection: handleStartReferenceConnectionFromPort,
+                        onCompleteReferenceConnection: handleCompleteReferenceConnectionFromPort,
+                        onSelectConnector: (connectorId: string) => onSelect([connectorId]),
+                        onDeleteConnector: (connectorId: string) => deleteSelectionByIds([connectorId]),
+                    }}
+                />
+            </CanvasImageLayerQueueContext.Provider>
 
             {referenceNodeMenu && (
                 <ReferenceConnectionTargetMenu
@@ -1758,12 +1767,12 @@ export const CanvasArea = React.memo(function CanvasArea({
             <CanvasMinimap
                 elements={elements}
                 scale={scale}
-                pan={pan}
+                pan={isPanMotionActive ? detailPan : pan}
                 viewportSize={viewportSize}
                 selectedIds={selectedIds}
                 onPanChange={commitPanChange}
                 onScaleChange={commitScaleChange}
-                rightOffset={minimapRightOffset}
+                rightOffset={rightWorkbenchOffset}
                 canvasTheme={canvasTheme}
                 isPanning={isViewportMotionActive}
             />

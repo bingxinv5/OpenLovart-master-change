@@ -1,6 +1,7 @@
 'use client';
 
 import { v4 as uuidv4 } from 'uuid';
+import { collectElementImageRefs, IMAGE_REF_PREFIX } from './element-image-refs';
 
 /**
  * IndexedDB based database that mimics Supabase's query API.
@@ -12,7 +13,6 @@ type Row = Record<string, unknown>;
 type StoredRow = Row & { _key?: string };
 type QueryResult = { data: unknown; error: { message?: string; code?: string } | null };
 type ChainableQuery = QueryBuilder & Promise<QueryResult>;
-const IMAGE_REF_PREFIX = 'imgref://';
 
 const DB_NAME = 'lovart_local_db';
 const DB_VERSION = 3;
@@ -22,7 +22,7 @@ const PROJECTS_STORE = 'projects';
 
 let dbInstance: IDBDatabase | null = null;
 let dbReady: Promise<IDBDatabase> | null = null;
-let projectMigrationReady: Promise<void> = Promise.resolve();
+let migrationReady: Promise<void> = Promise.resolve();
 
 function openDB(): Promise<IDBDatabase> {
   if (dbInstance) return Promise.resolve(dbInstance);
@@ -58,21 +58,6 @@ function openDB(): Promise<IDBDatabase> {
           projectStore.createIndex('by_updated_at', 'updated_at', { unique: false });
         }
 
-        if (db.objectStoreNames.contains('tables')) {
-          const tablesStore = req.transaction!.objectStore('tables');
-          const legacyProjectsRequest = tablesStore.get('projects');
-          legacyProjectsRequest.onsuccess = () => {
-            const legacyProjects = Array.isArray(legacyProjectsRequest.result)
-              ? legacyProjectsRequest.result as Row[]
-              : [];
-            for (const project of legacyProjects) {
-              if (typeof project.id === 'string' && project.id.length > 0) {
-                projectStore.put(project);
-              }
-            }
-            tablesStore.delete('projects');
-          };
-        }
       }
     };
     req.onsuccess = () => {
@@ -181,8 +166,8 @@ async function getProjectById(projectId: string): Promise<Row | null> {
 
 async function mergeMigratedProjects(rows: Row[]): Promise<void> {
   if (typeof window === 'undefined') return;
-  const validRows = rows.filter((row) => !!getProjectId(row));
-  if (validRows.length === 0) return;
+  if (!rows.length) return;
+  if (rows.some(row => !row || !getProjectId(row))) throw new Error('旧项目记录缺少 ID，已保留原始数据');
 
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -190,7 +175,7 @@ async function mergeMigratedProjects(rows: Row[]): Promise<void> {
     const store = tx.objectStore(PROJECTS_STORE);
     let requestError: DOMException | null = null;
 
-    for (const row of validRows) {
+    for (const row of rows) {
       const projectId = getProjectId(row)!;
       const getRequest = store.get(projectId);
       getRequest.onsuccess = () => {
@@ -346,6 +331,7 @@ function isComparableValue(value: unknown): value is string | number {
 
 async function getElementsByProject(projectId: string): Promise<Row[]> {
   if (typeof window === 'undefined') return [];
+  await migrationReady;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('elements', 'readonly');
@@ -362,25 +348,10 @@ async function getElementsByProject(projectId: string): Promise<Row[]> {
   });
 }
 
-function collectImageRefsFromRow(row: Row, refs: Set<string>): void {
-  const element = getRowElementData(row);
-  const content = element?.content;
-  if (typeof content === 'string' && content.startsWith(IMAGE_REF_PREFIX)) {
-    refs.add(content);
-  }
-  if (Array.isArray(element?.mediaAuxiliary)) {
-    for (const artifact of element.mediaAuxiliary) {
-      if (artifact && typeof artifact === 'object' && typeof artifact.content === 'string' && artifact.content.startsWith(IMAGE_REF_PREFIX)) {
-        refs.add(artifact.content);
-      }
-    }
-  }
-}
-
 async function collectAllImageRefs(): Promise<string[]> {
   if (typeof window === 'undefined') return [];
 
-  await projectMigrationReady;
+  await migrationReady;
   const refs = new Set<string>();
   const db = await openDB();
 
@@ -397,7 +368,7 @@ async function collectAllImageRefs(): Promise<string[]> {
           resolve();
           return;
         }
-        collectImageRefsFromRow(cursor.value as Row, refs);
+        collectElementImageRefs(refs, getRowElementData(cursor.value as Row));
         cursor.continue();
       };
 
@@ -417,7 +388,7 @@ async function collectAllImageRefs(): Promise<string[]> {
   });
 
   for (const row of legacyRows) {
-    collectImageRefsFromRow(row, refs);
+    collectElementImageRefs(refs, getRowElementData(row));
   }
 
   // Collect refs from project thumbnails (custom covers)
@@ -437,6 +408,7 @@ async function collectAllImageRefs(): Promise<string[]> {
  */
 async function getElementByKey(projectId: string, elementDataId: string): Promise<Row | null> {
   if (typeof window === 'undefined') return null;
+  await migrationReady;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('elements', 'readonly');
@@ -478,119 +450,54 @@ async function getElementPartial(
   return result;
 }
 
-/**
- * 游标遍历 — 按页批量读取，不一次性加载全部数据到内存
- * @param batchSize — 每批返回的元素数量（默认 100）
- * @param onBatch — 每批回调，返回 false 可提前终止遍历
- */
+// Finish each readonly transaction before yielding to callers. A batch callback
+// may await a write to the same store (for example when duplicating a canvas).
+async function* projectElementPages(projectId: string, batchSize: number): AsyncGenerator<Row[]> {
+  if (typeof window === 'undefined') return;
+  if (!Number.isInteger(batchSize) || batchSize < 1) throw new RangeError('batchSize must be a positive integer');
+  await migrationReady;
+  const db = await openDB();
+  let after: IDBValidKey | undefined;
+  while (true) {
+    const rows: Row[] = [];
+    let lastKey: IDBValidKey | undefined;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('elements', 'readonly');
+      const req = tx.objectStore('elements').index('by_project').openCursor(IDBKeyRange.only(projectId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        if (after !== undefined) {
+          const order = indexedDB.cmp(cursor.primaryKey, after);
+          if (order < 0) { cursor.continuePrimaryKey(projectId, after); return; }
+          if (order === 0) { cursor.continue(); return; }
+        }
+        rows.push(stripStoredRow(cursor.value as StoredRow));
+        lastKey = cursor.primaryKey;
+        if (rows.length < batchSize) cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('Project element scan aborted'));
+      req.onerror = () => reject(req.error);
+    });
+    if (rows.length > 0) yield rows;
+    if (rows.length < batchSize) return;
+    after = lastKey;
+  }
+}
+
 async function getElementsByProjectCursor(
   projectId: string,
   batchSize: number = 100,
   onBatch: (rows: Row[]) => boolean | void | Promise<boolean | void>,
 ): Promise<void> {
-  if (typeof window === 'undefined') return;
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('elements', 'readonly');
-    const store = tx.objectStore('elements');
-    const index = store.index('by_project');
-    const cursorReq = index.openCursor(IDBKeyRange.only(projectId));
-    let batch: Row[] = [];
-    let stopped = false;
-
-    cursorReq.onsuccess = async () => {
-      if (stopped) return;
-      try {
-        const cursor = cursorReq.result;
-        if (cursor) {
-          batch.push(stripStoredRow(cursor.value as StoredRow));
-          if (batch.length >= batchSize) {
-            const shouldContinue = await onBatch(batch);
-            batch = [];
-            if (shouldContinue === false) {
-              stopped = true;
-              resolve();
-              return;
-            }
-          }
-          cursor.continue();
-        } else {
-          // No more records — flush remaining batch
-          if (batch.length > 0) {
-            await onBatch(batch);
-          }
-          resolve();
-        }
-      } catch (error) {
-        stopped = true;
-        reject(error);
-      }
-    };
-    cursorReq.onerror = () => reject(cursorReq.error ?? new Error(`Failed to scan elements for project: ${projectId}`));
-    tx.onabort = () => reject(tx.error ?? new Error(`Element scan aborted for project: ${projectId}`));
-  });
+  for await (const rows of projectElementPages(projectId, batchSize)) {
+    if (await onBatch(rows) === false) return;
+  }
 }
 
-/**
- * 异步生成器 — 逐条遍历元素，内存友好
- * 用法：for await (const row of elementCursorIterator(projectId)) { ... }
- */
 async function* elementCursorIterator(projectId: string): AsyncGenerator<Row, void, undefined> {
-  if (typeof window === 'undefined') return;
-  const db = await openDB();
-  const tx = db.transaction('elements', 'readonly');
-  const store = tx.objectStore('elements');
-  const index = store.index('by_project');
-
-  // 使用一个 Promise 队列来桥接 IDB 事件 → async generator
-  let resolveCurrent: ((value: IteratorResult<Row, void>) => void) | null = null;
-  let done = false;
-  const pendingRows: Row[] = [];
-
-  const cursorReq = index.openCursor(IDBKeyRange.only(projectId));
-  cursorReq.onsuccess = () => {
-    const cursor = cursorReq.result;
-    if (cursor) {
-      const rest = stripStoredRow(cursor.value as StoredRow);
-      if (resolveCurrent) {
-        const resolve = resolveCurrent;
-        resolveCurrent = null;
-        resolve({ value: rest, done: false });
-      } else {
-        pendingRows.push(rest);
-      }
-      cursor.continue();
-    } else {
-      done = true;
-      if (resolveCurrent) {
-        const resolve = resolveCurrent;
-        resolveCurrent = null;
-        resolve({ value: undefined, done: true });
-      }
-    }
-  };
-  cursorReq.onerror = () => {
-    done = true;
-    if (resolveCurrent) {
-      const resolve = resolveCurrent;
-      resolveCurrent = null;
-      resolve({ value: undefined, done: true });
-    }
-  };
-
-  while (true) {
-    if (pendingRows.length > 0) {
-      yield pendingRows.shift()!;
-    } else if (done) {
-      return;
-    } else {
-      const row = await new Promise<IteratorResult<Row, void>>((resolve) => {
-        resolveCurrent = resolve;
-      });
-      if (row.done) return;
-      yield row.value;
-    }
-  }
+  for await (const rows of projectElementPages(projectId, 100)) yield* rows;
 }
 
 /**
@@ -598,6 +505,7 @@ async function* elementCursorIterator(projectId: string): AsyncGenerator<Row, vo
  */
 async function countElementsByProject(projectId: string): Promise<number> {
   if (typeof window === 'undefined') return 0;
+  await migrationReady;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('elements', 'readonly');
@@ -618,6 +526,7 @@ async function getElementsByKeys(
   elementIds: string[],
 ): Promise<Row[]> {
   if (typeof window === 'undefined' || elementIds.length === 0) return [];
+  await migrationReady;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('elements', 'readonly');
@@ -651,6 +560,7 @@ async function getElementsByKeys(
 
 async function putElements(rows: Row[]): Promise<void> {
   if (typeof window === 'undefined' || rows.length === 0) return;
+  await migrationReady;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('elements', 'readwrite');
@@ -663,63 +573,44 @@ async function putElements(rows: Row[]): Promise<void> {
       store.put({ ...row, _key: key, project_id: projectId });
     }
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Element write aborted'));
   });
 }
 
 async function deleteElementByKey(projectId: string, elementDataId: string): Promise<void> {
-  if (typeof window === 'undefined') return;
-  try {
-    const db = await openDB();
-    return new Promise((resolve) => {
-      const tx = db.transaction('elements', 'readwrite');
-      const store = tx.objectStore('elements');
-      store.delete(makeElementKey(projectId, elementDataId));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch { /* ignore */ }
+  await deleteElementsByKeys(projectId, [elementDataId]);
 }
 
-/**
- * 批量删除多个元素 — 单事务，比逐个 deleteElementByKey 更高效
- */
 async function deleteElementsByKeys(projectId: string, elementIds: string[]): Promise<void> {
   if (typeof window === 'undefined' || elementIds.length === 0) return;
-  try {
-    const db = await openDB();
-    return new Promise((resolve) => {
-      const tx = db.transaction('elements', 'readwrite');
-      const store = tx.objectStore('elements');
-      for (const eid of elementIds) {
-        store.delete(makeElementKey(projectId, eid));
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch { /* ignore */ }
+  await migrationReady;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('elements', 'readwrite');
+    const store = tx.objectStore('elements');
+    for (const eid of elementIds) store.delete(makeElementKey(projectId, eid));
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('Element deletion aborted'));
+  });
 }
 
 async function deleteElementsByProject(projectId: string): Promise<void> {
   if (typeof window === 'undefined') return;
-  try {
-    const db = await openDB();
-    return new Promise((resolve) => {
-      const tx = db.transaction('elements', 'readwrite');
-      const store = tx.objectStore('elements');
-      const index = store.index('by_project');
-      const cursorReq = index.openCursor(IDBKeyRange.only(projectId));
-      cursorReq.onsuccess = () => {
-        const cursor = cursorReq.result;
-        if (cursor) {
-          cursor.delete();
-          cursor.continue();
-        }
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch { /* ignore */ }
+  await migrationReady;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('elements', 'readwrite');
+    const req = tx.objectStore('elements').index('by_project').openCursor(IDBKeyRange.only(projectId));
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (cursor) {
+        cursor.delete();
+        cursor.continue();
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('Project element deletion aborted'));
+  });
 }
 
 // ── Migrate existing localStorage data to IndexedDB (one-time) ────
@@ -729,7 +620,7 @@ async function migrateFromLocalStorage() {
   const migrated = localStorage.getItem('lovart_db_migrated');
   if (migrated) return;
 
-  let migrationFailed = false;
+  let migrationError: unknown;
   const tables = ['projects', 'canvas_elements', 'user_profiles'];
   for (const t of tables) {
     const key = `lovart_db_${t}`;
@@ -737,23 +628,25 @@ async function migrateFromLocalStorage() {
     if (raw) {
       try {
         const rows: Row[] = JSON.parse(raw);
-        if (Array.isArray(rows) && rows.length > 0) {
+        if (!Array.isArray(rows)) throw new Error(`Invalid stored table: ${t}`);
+        if (rows.length > 0) {
           if (t === 'projects') {
             await mergeMigratedProjects(rows);
+          } else if (t === 'canvas_elements') {
+            await migrateCanvasElementsToPerElement(rows);
           } else {
             await setStore(t, rows);
           }
         }
         localStorage.removeItem(key);
       } catch (error) {
-        migrationFailed = true;
+        migrationError = error;
         console.warn(`[local-db] Failed to migrate localStorage table "${t}":`, error);
       }
     }
   }
-  if (!migrationFailed) {
-    localStorage.setItem('lovart_db_migrated', '1');
-  }
+  if (migrationError) throw migrationError;
+  localStorage.setItem('lovart_db_migrated', '1');
 }
 
 // Handles databases that received a late legacy table write after the v3
@@ -771,12 +664,12 @@ async function migrateProjectsToPerProject(): Promise<void> {
     let requestError: DOMException | null = null;
 
     legacyRequest.onsuccess = () => {
-      const legacyRows = Array.isArray(legacyRequest.result)
-        ? legacyRequest.result as Row[]
-        : [];
+      if (legacyRequest.result === undefined) return;
+      if (!Array.isArray(legacyRequest.result)) { tx.abort(); return; }
+      const legacyRows = legacyRequest.result as Row[];
       for (const row of legacyRows) {
-        const projectId = getProjectId(row);
-        if (!projectId) continue;
+        const projectId = row && getProjectId(row);
+        if (!projectId) { tx.abort(); return; }
         const existingRequest = projectStore.get(projectId);
         existingRequest.onsuccess = () => {
           const existing = existingRequest.result as Row | undefined;
@@ -798,51 +691,42 @@ async function migrateProjectsToPerProject(): Promise<void> {
 
 // ── Migrate canvas_elements from tables store to per-element store ──
 
-let _elemMigrated = false;
-async function migrateCanvasElementsToPerElement() {
-  if (typeof window === 'undefined') return;
-  if (_elemMigrated) return;
-  _elemMigrated = true;
-  try {
-    const db = await openDB();
-    if (!db.objectStoreNames.contains('elements')) return;
-    const oldRows = await new Promise<Row[]>((resolve) => {
-      const tx = db.transaction('tables', 'readonly');
-      const store = tx.objectStore('tables');
-      const req = store.get('canvas_elements');
-      req.onsuccess = () => resolve(req.result ?? []);
-      req.onerror = () => resolve([]);
-    });
-    if (oldRows.length === 0) return;
-
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['elements', 'tables'], 'readwrite');
-      const elemStore = tx.objectStore('elements');
-      const tablesStore = tx.objectStore('tables');
-      for (const row of oldRows) {
-        const projectId = getRowStringValue(row, 'project_id');
-        const elementId = getRowElementId(row);
-        if (!projectId || !elementId) continue;
-        const key = makeElementKey(projectId, elementId);
-        elemStore.put({ ...row, _key: key, project_id: projectId });
+async function migrateCanvasElementsToPerElement(localRows: Row[] = []): Promise<void> {
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(['elements', 'tables'], 'readwrite');
+    const tables = tx.objectStore('tables');
+    const elements = tx.objectStore('elements');
+    const req = tables.get('canvas_elements');
+    req.onsuccess = () => {
+      if (req.result === undefined && !localRows.length) return;
+      if (req.result !== undefined && !Array.isArray(req.result)) { tx.abort(); return; }
+      // Legacy IndexedDB records supersede older localStorage copies of the same element.
+      const byKey = new Map<string, Row>();
+      for (const row of [...localRows, ...(req.result ?? []) as Row[]]) {
+        const projectId = row && getRowStringValue(row, 'project_id');
+        const elementId = row && getRowElementId(row);
+        if (!projectId || !elementId) { tx.abort(); return; }
+        byKey.set(makeElementKey(projectId, elementId), row);
       }
-      tablesStore.delete('canvas_elements');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    console.log(`[local-db] Migrated ${oldRows.length} canvas elements to per-element storage`);
-  } catch (err) {
-    console.warn('[local-db] Canvas elements migration failed:', err);
-  }
+      for (const [key, row] of byKey) {
+        const existing = elements.getKey(key);
+        existing.onsuccess = () => {
+          if (existing.result === undefined) elements.put({ ...row, _key: key });
+        };
+      }
+      tables.delete('canvas_elements');
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('Canvas element migration aborted'));
+  });
 }
 
-// Kick off migrations as soon as module loads (client-side)
 if (typeof window !== 'undefined') {
-  projectMigrationReady = migrateFromLocalStorage().then(() => migrateProjectsToPerProject());
-  projectMigrationReady.catch((error) => {
-    console.warn('[local-db] Project migration failed:', error);
-  });
-  openDB().then(() => migrateCanvasElementsToPerElement()).catch(() => {});
+  migrationReady = migrateProjectsToPerProject()
+    .then(migrateFromLocalStorage)
+    .then(() => migrateCanvasElementsToPerElement());
+  migrationReady.catch(error => console.warn('[local-db] Local database migration failed:', error));
 }
 
 // ── QueryBuilder ──────────────────────────────────────────────────
@@ -965,7 +849,7 @@ class QueryBuilder {
           case 'neq': return val !== f.value;
           case 'gt': return isComparableValue(val) && isComparableValue(f.value) ? val > f.value : false;
           case 'lt': return isComparableValue(val) && isComparableValue(f.value) ? val < f.value : false;
-          default: return true;
+          default: throw new Error(`Unsupported local query filter: ${f.op}`);
         }
       });
     }
@@ -1076,7 +960,7 @@ class QueryBuilder {
    * whole-array snapshots and cross-tab lost updates.
    */
   private async executeProjects(): Promise<{ data: unknown; error: unknown }> {
-    await projectMigrationReady;
+    await migrationReady;
     const idFilter = this.filters.find((filter) => filter.column === 'id');
     const projectId = typeof idFilter?.value === 'string' ? idFilter.value : undefined;
 
@@ -1207,57 +1091,45 @@ class QueryBuilder {
           return { data: this.isSingle ? newRows[0] : newRows, error: null };
         }
 
-        case 'update': {
-          if (projectId && elementDataId) {
-            // O(1) direct key update
-            const db = await openDB();
-            const key = makeElementKey(projectId, elementDataId);
-            const existing = await new Promise<Row | null>((resolve) => {
-              const tx = db.transaction('elements', 'readonly');
-              const store = tx.objectStore('elements');
-              const req = store.get(key);
-              req.onsuccess = () => {
-                const row = req.result;
-                const storedRow = row as StoredRow | undefined;
-                if (!storedRow) {
-                  resolve(null);
-                  return;
-                }
-                  resolve(stripStoredRow(storedRow));
-              };
-              req.onerror = () => resolve(null);
-            });
-            if (existing) {
-              const updated = { ...existing, ...this.updateData, updated_at: now };
-              await putElements([updated]);
-              return { data: updated, error: null };
-            }
-            return { data: null, error: null };
-          }
-          // Fallback: load all for project and update matching
-          const rows = projectId ? await getElementsByProject(projectId) : [];
-          let updated: Row | null = null;
-          const toUpdate: Row[] = [];
-          for (const row of rows) {
-            const matches = this.filters.every(f => row[f.column] === f.value);
-            if (matches) {
-              updated = { ...row, ...this.updateData, updated_at: now };
-              toUpdate.push(updated);
-            }
-          }
-          if (toUpdate.length > 0) await putElements(toUpdate);
-          return { data: updated, error: null };
-        }
-
+        case 'update':
         case 'delete': {
-          if (projectId && elementDataId) {
-            // O(1) delete by composite key
-            await deleteElementByKey(projectId, elementDataId);
-          } else if (projectId) {
-            // Delete all elements for a project
-            await deleteElementsByProject(projectId);
-          }
-          return { data: null, error: null };
+          if (!projectId) return { data: null, error: null };
+          await migrationReady;
+          const db = await openDB();
+          let updated: Row | null = null;
+          await new Promise<void>((resolve, reject) => {
+            const tx = db.transaction('elements', 'readwrite');
+            const store = tx.objectStore('elements');
+            const req = elementDataId
+              ? store.openCursor(makeElementKey(projectId, elementDataId))
+              : store.index('by_project').openCursor(IDBKeyRange.only(projectId));
+            req.onsuccess = () => {
+              const cursor = req.result;
+              if (!cursor) return;
+              const row = stripStoredRow(cursor.value as StoredRow);
+              if (this.matchesRow(row)) {
+                if (this.operation === 'delete') {
+                  cursor.delete();
+                } else {
+                  updated = { ...row, ...this.updateData, updated_at: now };
+                  const nextProjectId = getRowStringValue(updated, 'project_id');
+                  const nextElementId = getRowElementId(updated);
+                  if (!nextProjectId || !nextElementId) { tx.abort(); return; }
+                  const nextKey = makeElementKey(nextProjectId, nextElementId);
+                  if (nextKey !== cursor.primaryKey) {
+                    cursor.delete();
+                    store.add({ ...updated, _key: nextKey });
+                  } else {
+                    cursor.update({ ...updated, _key: nextKey });
+                  }
+                }
+              }
+              cursor.continue();
+            };
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error ?? new Error('Canvas element change aborted'));
+          });
+          return { data: updated, error: null };
         }
 
         default:
@@ -1303,6 +1175,30 @@ function createChainableQuery(table: string): ChainableQuery {
   return new Proxy(builder, handler) as ChainableQuery;
 }
 
+// The project header contains the element count and chunk manifest. Commit it
+// together with the referenced rows so a failed edit cannot publish a partial canvas.
+async function changeCanvasRecords(
+  schedule: (projects: IDBObjectStore, elements: IDBObjectStore, fail: (error: Error) => void) => void,
+) {
+  await migrationReady;
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([PROJECTS_STORE, 'elements'], 'readwrite');
+    let failure: unknown;
+    const fail = (error: unknown) => {
+      failure = error;
+      tx.abort();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('Canvas transaction aborted'));
+    try {
+      schedule(tx.objectStore(PROJECTS_STORE), tx.objectStore('elements'), fail);
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
 /**
  * Local database client that mimics Supabase client API.
  * Backed by IndexedDB for large-capacity persistence.
@@ -1310,6 +1206,71 @@ function createChainableQuery(table: string): ChainableQuery {
 export const localDb = {
   from(table: string) {
     return createChainableQuery(table);
+  },
+
+  async saveCanvas<T extends { id: string }>(
+    mode: 'create' | 'update', projectId: string, header: Row, changed: T[], removedIds: string[] = [],
+  ) {
+    await changeCanvasRecords((projects, elements, fail) => {
+      const now = new Date().toISOString();
+      if (mode === 'create') {
+        projects.add({ created_at: now, updated_at: now, ...header, id: projectId });
+      } else {
+        const get = projects.get(projectId);
+        get.onsuccess = () => {
+          if (!get.result) { fail(new Error('项目不存在，无法保存画布')); return; }
+          projects.put({ ...get.result, ...header, updated_at: now, id: projectId });
+        };
+      }
+      for (const id of removedIds) elements.delete(makeElementKey(projectId, id));
+      for (const element of changed) {
+        elements.put({ _key: makeElementKey(projectId, element.id), project_id: projectId, element_data: element });
+      }
+    });
+  },
+
+  async duplicateCanvas(sourceProjectId: string, newProjectId: string, title: string, thumbnail?: string | null) {
+    await changeCanvasRecords((projects, elements, fail) => {
+      const source = projects.get(sourceProjectId);
+      source.onsuccess = () => {
+        if (!source.result) { fail(new Error('找不到要复制的项目')); return; }
+        if (sourceProjectId === newProjectId) { fail(new Error('副本必须使用新的项目 ID')); return; }
+        const header = source.result as Row;
+        const cursorRequest = elements.index('by_project').openCursor(IDBKeyRange.only(sourceProjectId));
+        let count = 0;
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result;
+          if (cursor) {
+            const row = cursor.value as Row;
+            const id = getRowElementId(row);
+            if (!id) { fail(new Error('无法复制缺少 ID 的元素')); return; }
+            elements.add({ ...row, _key: makeElementKey(newProjectId, id), project_id: newProjectId });
+            count++;
+            cursor.continue();
+            return;
+          }
+          const now = new Date().toISOString();
+          const cover = thumbnail ?? header.thumbnail ?? null;
+          projects.add({
+            id: newProjectId, title, thumbnail: cover, created_at: now, updated_at: now,
+            element_count: count, project_stats_updated_at: now,
+            thumbnail_scan_completed_at: cover ? now : undefined,
+            canvas_chunk_manifest: header.canvas_chunk_manifest ?? [], canvas_chunk_stats: header.canvas_chunk_stats,
+          });
+        };
+      };
+    });
+  },
+
+  async deleteCanvas(projectId: string) {
+    await changeCanvasRecords((projects, elements) => {
+      projects.delete(projectId);
+      const req = elements.index('by_project').openCursor(IDBKeyRange.only(projectId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) { cursor.delete(); cursor.continue(); }
+      };
+    });
   },
 };
 

@@ -159,7 +159,7 @@ export function useCanvasSessionRuntime(deps: CanvasSessionRuntimeDeps) {
 
     // ── 1. Auto-save with debouncing ──
     useEffect(() => {
-        if (!user || isLoading || !isInitializedRef.current || isDraggingElement) {
+        if (!user || isLoading || !isCanvasReady || !isInitializedRef.current || isDraggingElement) {
             return;
         }
 
@@ -179,7 +179,7 @@ export function useCanvasSessionRuntime(deps: CanvasSessionRuntimeDeps) {
         return () => {
             clearSave();
         };
-    }, [clearSave, elementsCount, elementsVersion, title, user, isLoading, isDraggingElement, saveProject, isInitializedRef, dirtyTrackerRef, titleDirtyRef]);
+    }, [clearSave, elementsCount, elementsVersion, title, user, isLoading, isCanvasReady, isDraggingElement, saveProject, isInitializedRef, dirtyTrackerRef, titleDirtyRef]);
 
     // ── 2. Unmount flush — save dirty changes on SPA navigation ──
     const saveProjectRef = useRef(saveProject);

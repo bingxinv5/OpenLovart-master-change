@@ -44,6 +44,7 @@ interface CanvasAreaHudProps {
     onToggleElementsHidden?: (ids: string[]) => void;
     selectedIds: string[];
     selectedElement: CanvasElement | undefined;
+    rightWorkbenchOffset: number;
     scale: number;
     pan: { x: number; y: number };
     isDragging: boolean;
@@ -110,6 +111,7 @@ export function CanvasAreaHud({
     hiddenElementIds,
     selectedIds,
     selectedElement,
+    rightWorkbenchOffset,
     scale,
     pan,
     isDragging,
@@ -214,6 +216,12 @@ export function CanvasAreaHud({
     z-index: ${contextToolbarOverlayOpen ? 190 : 150};
     width: max-content;
 }
+@media (max-width: 700px) {
+    .${contextToolbarClassName}:has([data-context-actions]) {
+        left: 50%;
+        max-width: calc(100% - 24px);
+    }
+}
 `
         : '';
 
@@ -261,7 +269,7 @@ export function CanvasAreaHud({
                 >
                     <ContextToolbar
                         element={selectedElement}
-                        scale={scale}
+                        rightWorkbenchOffset={rightWorkbenchOffset}
                         onUpdate={onElementChange}
                         onStoryboardSaved={onStoryboardSaved}
                         storyboardAutoAdvanceEnabled={storyboardAutoAdvanceEnabled}
@@ -291,6 +299,7 @@ export function CanvasAreaHud({
             {selectedIds.length > 1 && !isDragging && !isSelecting && (
                 <MultiSelectionToolbar
                     selectedIds={selectedIds}
+                    rightWorkbenchOffset={rightWorkbenchOffset}
                     alignmentActions={alignmentActions}
                     distributionActions={distributionActions}
                     equalSpacingActions={equalSpacingActions}

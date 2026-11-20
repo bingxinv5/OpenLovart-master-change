@@ -97,7 +97,7 @@ export async function getCdnCacheDirectoryStatus(): Promise<CdnCacheDirectorySta
   const effectiveDirectory = configuredDirectory ?? defaultDirectory;
   const writable = await ensureDirectoryWritable(effectiveDirectory);
   const exists = await directoryExists(effectiveDirectory);
-  const { usageBytes, fileCount } = await getDirectoryUsage(effectiveDirectory);
+  const { usageBytes, fileCount } = await scanCacheFiles(effectiveDirectory);
 
   return {
     defaultDirectory,
@@ -130,36 +130,12 @@ export async function resetConfiguredCdnCacheDirectory(): Promise<CdnCacheDirect
 
 export async function clearConfiguredCdnCacheDirectory(): Promise<CdnCacheClearResult> {
   const effectiveDirectory = await resolveCdnCacheDirectory();
-  await fs.mkdir(/* turbopackIgnore: true */ effectiveDirectory, { recursive: true });
-
-  const entries = await fs.readdir(/* turbopackIgnore: true */ effectiveDirectory, { withFileTypes: true }).catch((error: unknown) => {
-    if (isMissingError(error)) {
-      return [];
-    }
-    throw error;
-  });
-
-  let clearedBytes = 0;
-  let clearedFiles = 0;
-
-  for (const entry of entries) {
-    const targetPath = path.join(/* turbopackIgnore: true */ effectiveDirectory, entry.name);
-
-    try {
-      const usage = await getEntryUsage(targetPath);
-      clearedBytes += usage.usageBytes;
-      clearedFiles += usage.fileCount;
-    } catch {
-      // Continue deleting best-effort even if a file disappears during traversal.
-    }
-
-    await fs.rm(/* turbopackIgnore: true */ targetPath, { recursive: true, force: true });
-  }
+  const cleared = await scanCacheFiles(effectiveDirectory, file => fs.unlink(/* turbopackIgnore: true */ file));
 
   return {
     ...(await getCdnCacheDirectoryStatus()),
-    clearedBytes,
-    clearedFiles,
+    clearedBytes: cleared.usageBytes,
+    clearedFiles: cleared.fileCount,
   };
 }
 
@@ -185,117 +161,66 @@ export async function validateRemoteUrl(url: string): Promise<URL> {
   return parsedUrl;
 }
 
-export async function fetchRemoteAsset(
-  url: string,
-  options: {
-    timeoutMs?: number;
-    maxBytes?: number;
-    allowedContentTypePrefixes?: string[];
-    headers?: HeadersInit;
-  } = {},
-): Promise<{ buffer: Buffer; contentType: string; url: URL }> {
-  const {
-    timeoutMs = 30_000,
-    maxBytes = MAX_REMOTE_ASSET_BYTES,
-    allowedContentTypePrefixes,
-    headers,
-  } = options;
-  const parsedUrl = await validateRemoteUrl(url);
+type RemoteAssetOptions = {
+  timeoutMs?: number;
+  maxBytes?: number;
+  allowedContentTypePrefixes?: string[];
+  headers?: HeadersInit;
+};
 
-  let response: Response;
-
-  try {
-    response = await fetch(parsedUrl, {
-      headers,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error: unknown) {
-    throw new RemoteFetchError(
-      `连接目标地址失败: ${error instanceof Error ? error.message : String(error)}`,
-      502,
-    );
+async function requestRemoteAsset(url: string, options: RemoteAssetOptions, headers: Headers) {
+  let target = await validateRemoteUrl(url);
+  const signal = AbortSignal.timeout(options.timeoutMs ?? 30_000);
+  for (let redirects = 0; ; redirects++) {
+    let response: Response;
+    try {
+      response = await fetch(target, { headers, signal, redirect: 'manual' });
+    } catch (error) {
+      throw new RemoteFetchError(`连接目标地址失败: ${error instanceof Error ? error.message : String(error)}`, 502);
+    }
+    const location = response.headers.get('location');
+    if (location && [301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel();
+      if (redirects >= 10) throw new RemoteFetchError('远程资源重定向次数过多', 502);
+      const next = await validateRemoteUrl(new URL(location, target).href);
+      if (next.origin !== target.origin) {
+        headers.delete('authorization');
+        headers.delete('cookie');
+        headers.delete('proxy-authorization');
+      }
+      target = next;
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new RemoteFetchError(`下载失败: HTTP ${response.status}`, response.status);
+    }
+    const contentType = (response.headers.get('content-type') || DEFAULT_CONTENT_TYPE).toLowerCase();
+    if (BLOCKED_REMOTE_CONTENT_TYPES.some(value => contentType.startsWith(value))) {
+      await response.body?.cancel();
+      throw new RemoteFetchError('不支持代理下载 HTML 页面', 415);
+    }
+    if (options.allowedContentTypePrefixes && !options.allowedContentTypePrefixes.some(prefix => contentType.startsWith(prefix))) {
+      await response.body?.cancel();
+      throw new RemoteFetchError('远程资源类型不受支持', 415);
+    }
+    return { response, contentType, url: target };
   }
-
-  if (!response.ok) {
-    throw new RemoteFetchError(`下载失败: HTTP ${response.status}`, response.status);
-  }
-
-  const contentType = (response.headers.get('content-type') || DEFAULT_CONTENT_TYPE).toLowerCase();
-
-  if (BLOCKED_REMOTE_CONTENT_TYPES.some((value) => contentType.startsWith(value))) {
-    throw new RemoteFetchError('不支持代理下载 HTML 页面', 415);
-  }
-
-  if (allowedContentTypePrefixes && !allowedContentTypePrefixes.some((prefix) => contentType.startsWith(prefix))) {
-    throw new RemoteFetchError('远程资源类型不受支持', 415);
-  }
-
-  const buffer = await readResponseWithLimit(response, maxBytes);
-
-  return {
-    buffer,
-    contentType,
-    url: parsedUrl,
-  };
 }
 
-export async function fetchRemoteAssetPrefix(
-  url: string,
-  options: {
-    timeoutMs?: number;
-    maxBytes?: number;
-    allowedContentTypePrefixes?: string[];
-    headers?: HeadersInit;
-  } = {},
-): Promise<{ buffer: Buffer; contentType: string; url: URL }> {
-  const {
-    timeoutMs = 30_000,
-    maxBytes = 256 * 1024,
-    allowedContentTypePrefixes,
-    headers,
-  } = options;
-  const parsedUrl = await validateRemoteUrl(url);
+export async function fetchRemoteAsset(url: string, options: RemoteAssetOptions = {}) {
+  const asset = await requestRemoteAsset(url, options, new Headers(options.headers));
+  const buffer = await readBodyWithLimit(asset.response, options.maxBytes ?? MAX_REMOTE_ASSET_BYTES);
+  return { buffer, contentType: asset.contentType, url: asset.url };
+}
 
-  let response: Response;
-
-  try {
-    const requestHeaders = new Headers(headers);
-    if (!requestHeaders.has('Range')) {
-      requestHeaders.set('Range', `bytes=0-${Math.max(maxBytes - 1, 0)}`);
-    }
-
-    response = await fetch(parsedUrl, {
-      headers: requestHeaders,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error: unknown) {
-    throw new RemoteFetchError(
-      `连接目标地址失败: ${error instanceof Error ? error.message : String(error)}`,
-      502,
-    );
-  }
-
-  if (!response.ok) {
-    throw new RemoteFetchError(`下载失败: HTTP ${response.status}`, response.status);
-  }
-
-  const contentType = (response.headers.get('content-type') || DEFAULT_CONTENT_TYPE).toLowerCase();
-
-  if (BLOCKED_REMOTE_CONTENT_TYPES.some((value) => contentType.startsWith(value))) {
-    throw new RemoteFetchError('不支持代理下载 HTML 页面', 415);
-  }
-
-  if (allowedContentTypePrefixes && !allowedContentTypePrefixes.some((prefix) => contentType.startsWith(prefix))) {
-    throw new RemoteFetchError('远程资源类型不受支持', 415);
-  }
-
-  const buffer = await readResponsePrefix(response, maxBytes);
-
-  return {
-    buffer,
-    contentType,
-    url: parsedUrl,
-  };
+export async function fetchRemoteAssetPrefix(url: string, options: RemoteAssetOptions = {}) {
+  const maxBytes = options.maxBytes ?? 256 * 1024;
+  const headers = new Headers(options.headers);
+  if (!headers.has('Range')) headers.set('Range', `bytes=0-${Math.max(maxBytes - 1, 0)}`);
+  const asset = await requestRemoteAsset(url, options, headers);
+  const buffer = await readResponsePrefix(asset.response, maxBytes);
+  return { buffer, contentType: asset.contentType, url: asset.url };
 }
 
 export async function getCacheFilePath(url: string): Promise<string> {
@@ -407,7 +332,7 @@ async function writeCacheSettingsFile(directory: string | null): Promise<void> {
 async function ensureDirectoryWritable(directory: string): Promise<boolean> {
   try {
     await fs.mkdir(/* turbopackIgnore: true */ directory, { recursive: true });
-    const probePath = path.join(/* turbopackIgnore: true */ directory, `.lovart-cache-write-test-${process.pid}-${Date.now()}.tmp`);
+    const probePath = path.join(/* turbopackIgnore: true */ directory, `.lovart-cache-write-test-${crypto.randomUUID()}.tmp`);
     await fs.writeFile(/* turbopackIgnore: true */ probePath, 'ok');
     await fs.unlink(/* turbopackIgnore: true */ probePath);
     return true;
@@ -425,38 +350,40 @@ async function directoryExists(directory: string): Promise<boolean> {
   }
 }
 
-async function getDirectoryUsage(directory: string): Promise<{ usageBytes: number; fileCount: number }> {
-  try {
-    const entries = await fs.readdir(/* turbopackIgnore: true */ directory, { withFileTypes: true });
-    let usageBytes = 0;
-    let fileCount = 0;
-
-    for (const entry of entries) {
-      const usage = await getEntryUsage(path.join(/* turbopackIgnore: true */ directory, entry.name));
-      usageBytes += usage.usageBytes;
-      fileCount += usage.fileCount;
-    }
-
-    return { usageBytes, fileCount };
-  } catch (error: unknown) {
-    if (isMissingError(error)) {
-      return { usageBytes: 0, fileCount: 0 };
-    }
+async function scanCacheFiles(directory: string, onFile?: (file: string) => Promise<void>) {
+  const entries = await fs.readdir(/* turbopackIgnore: true */ directory, { withFileTypes: true }).catch((error: unknown) => {
+    if (isMissingError(error)) return [];
     throw error;
+  });
+  let usageBytes = 0;
+  let fileCount = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^[a-f0-9]{16}\.[^.]*\.meta$/.test(entry.name)) continue;
+    const key = entry.name.slice(0, -'.meta'.length);
+    const metaPath = path.join(/* turbopackIgnore: true */ directory, entry.name);
+    // A custom directory can also contain other applications' files. Only our
+    // sidecar, including its matching original URL, identifies a cache entry.
+    try {
+      const meta = JSON.parse(await fs.readFile(/* turbopackIgnore: true */ metaPath, 'utf8'));
+      if (typeof meta?.url !== 'string' || !URL.canParse(meta.url) || cacheKeyFromUrl(meta.url) !== key) continue;
+    } catch (error) {
+      if (error instanceof SyntaxError || isMissingError(error)) continue;
+      throw error;
+    }
+    for (const name of [key, entry.name]) {
+      const file = path.join(/* turbopackIgnore: true */ directory, name);
+      try {
+        const stats = await fs.lstat(/* turbopackIgnore: true */ file);
+        if (!stats.isFile()) continue;
+        await onFile?.(file);
+        usageBytes += stats.size;
+        if (name === key) fileCount++;
+      } catch (error) {
+        if (!isMissingError(error)) throw error;
+      }
+    }
   }
-}
-
-async function getEntryUsage(targetPath: string): Promise<{ usageBytes: number; fileCount: number }> {
-  const stats = await fs.stat(/* turbopackIgnore: true */ targetPath);
-
-  if (stats.isDirectory()) {
-    return getDirectoryUsage(targetPath);
-  }
-
-  return {
-    usageBytes: stats.size,
-    fileCount: targetPath.endsWith('.meta') ? 0 : 1,
-  };
+  return { usageBytes, fileCount };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -499,10 +426,11 @@ async function readCacheContentType(cachePath: string): Promise<string> {
   }
 }
 
-async function readResponseWithLimit(response: Response, maxBytes: number): Promise<Buffer> {
+export async function readBodyWithLimit(response: Request | Response, maxBytes: number): Promise<Buffer> {
   const contentLength = Number(response.headers.get('content-length'));
 
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel();
     throw new RemoteFetchError(`远程资源超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 限制`, 413);
   }
 
@@ -533,6 +461,7 @@ async function readResponseWithLimit(response: Response, maxBytes: number): Prom
       totalBytes += chunk.byteLength;
 
       if (totalBytes > maxBytes) {
+        await reader.cancel();
         throw new RemoteFetchError(`远程资源超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 限制`, 413);
       }
 

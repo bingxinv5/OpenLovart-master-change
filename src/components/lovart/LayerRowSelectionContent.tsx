@@ -69,7 +69,7 @@ export function LayerRowSelectionContent({
 
     return (
         <>
-            <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ring-1 ${selected ? 'bg-violet-100 text-blue-700 ring-violet-200' : 'bg-slate-100 text-slate-500 ring-slate-200'}`}>
+            <div className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${selected ? 'bg-[var(--canvas-hover)] text-[var(--canvas-text-primary)]' : 'bg-[var(--canvas-surface-subtle)] text-[var(--canvas-text-secondary)]'}`}>
                 <LayerTypeIcon element={element} size={14} />
             </div>
             <div className="min-w-0 flex-1">
@@ -115,7 +115,7 @@ export function LayerRowSelectionContent({
                     {hasChildren && <span className="text-[9px] text-slate-400">{childrenCount}</span>}
                 </div>
                 {element.type === 'image' && (storyboardSummaryParts.length > 0 || storyboardNote) && (
-                    <div className="mt-px flex flex-wrap items-center gap-0.5">
+                    <div className="mt-px flex items-center gap-0.5 overflow-hidden whitespace-nowrap">
                         {storyboardSummaryParts.map((part, index) => (
                             <span
                                 key={`${element.id}-storyboard-${index}-${part}`}

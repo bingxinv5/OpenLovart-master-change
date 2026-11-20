@@ -4,7 +4,8 @@ import type { CanvasConnectorPort, CanvasElement } from './canvas-types';
 import { CanvasElementRenderer, type ElementHandlers } from './CanvasElementRenderer';
 import { CanvasAreaWorldOverlays } from './CanvasAreaOverlays';
 import { CanvasConnectorRasterLayer, type CanvasConnectorRasterBatch } from './CanvasConnectorRasterLayer';
-import { CanvasLowZoomOverviewLayer } from './CanvasLowZoomOverviewLayer';
+import { CanvasLowZoomOverviewLayer, LOW_ZOOM_OVERVIEW_EXIT_SCALE } from './CanvasLowZoomOverviewLayer';
+import type { CanvasZoomViewport } from './canvas-zoom-session';
 import {
     buildConnectorPath,
     getConnectorPortPoint,
@@ -14,6 +15,7 @@ import {
     type ReferenceConnectionStatus,
 } from './canvas-reference-connectors';
 import { getCanvasRenderPan } from './canvas-viewport-utils';
+import { boundsIntersect, getCanvasElementBounds } from '@/lib/canvas-element-bounds';
 
 const CANVAS_REFERENCE_BLUE = '#149BFF';
 const CANVAS_REFERENCE_FLOW_CORE = '#63DCFF';
@@ -298,6 +300,8 @@ function getCanvasPointFromPathEvent(event: React.MouseEvent<SVGPathElement>) {
 interface CanvasAreaContentLayerProps {
     containerRef: React.RefObject<HTMLDivElement | null>;
     elementsContainerRef: React.RefObject<HTMLDivElement | null>;
+    outerRef: React.RefObject<HTMLDivElement | null>;
+    visualViewportRef: React.RefObject<CanvasZoomViewport>;
     pan: { x: number; y: number };
     scale: number;
     connectorElements: CanvasElement[];
@@ -327,6 +331,7 @@ interface CanvasAreaContentLayerProps {
     isDragging: boolean;
     isPanning: boolean;
     lowZoomOverviewActive: boolean;
+    showPanBackdrop: boolean;
     canvasTheme?: 'light' | 'dark';
     isResizing: boolean;
     resizingElementId: string | null;
@@ -355,6 +360,8 @@ interface CanvasAreaContentLayerProps {
 export function CanvasAreaContentLayer({
     containerRef,
     elementsContainerRef,
+    outerRef,
+    visualViewportRef,
     pan,
     scale,
     connectorElements,
@@ -384,6 +391,7 @@ export function CanvasAreaContentLayer({
     isDragging,
     isPanning,
     lowZoomOverviewActive,
+    showPanBackdrop,
     canvasTheme,
     isResizing,
     resizingElementId,
@@ -718,6 +726,10 @@ export function CanvasAreaContentLayer({
         : null;
     const draftReferenceStatus = referenceConnectionTargetFeedback?.status ?? null;
     const renderPan = getCanvasRenderPan(pan);
+    const directPreviewBounds = scale > 0.18 && scale <= 0.25 && viewportSize.width > 0 && viewportSize.height > 0 ? {
+        minX: -pan.x / scale, minY: -pan.y / scale,
+        maxX: (viewportSize.width - pan.x) / scale, maxY: (viewportSize.height - pan.y) / scale,
+    } : null;
     const viewportStrokeScale = canvasRenderScale < 1 ? 1 / canvasRenderScale : 1;
     const generatorNodeEdgeWidth = 1 / canvasRenderScale;
     const activeFlowHighlightCount = selectedReferenceConnectorIds.size
@@ -849,15 +861,18 @@ export function CanvasAreaContentLayer({
                 style={{ display: lowZoomOverviewActive ? 'none' : undefined }}
             />
 
-            <CanvasLowZoomOverviewLayer
-                active={lowZoomOverviewActive}
-                elements={overviewElements}
-                selectedIds={selectedIds}
-                renderPan={renderPan}
-                scale={canvasRenderScale}
-                viewportSize={viewportSize}
-                canvasTheme={canvasTheme}
-            />
+            {(lowZoomOverviewActive || showPanBackdrop || canvasRenderScale < LOW_ZOOM_OVERVIEW_EXIT_SCALE) && (
+                <CanvasLowZoomOverviewLayer
+                    elements={overviewElements}
+                    selectedIds={selectedIds}
+                    active={lowZoomOverviewActive || showPanBackdrop}
+                    outerRef={outerRef}
+                    visualViewportRef={visualViewportRef}
+                    scale={canvasRenderScale}
+                    viewportSize={viewportSize}
+                    canvasTheme={canvasTheme}
+                />
+            )}
 
             {!lowZoomOverviewActive && (
                 <CanvasConnectorRasterLayer
@@ -1034,6 +1049,7 @@ export function CanvasAreaContentLayer({
                             isNewlyCreatedGenerator={!!newlyCreatedGeneratorMap?.[el.id]}
                             isLayerOrderHighlighted={isLayerOrderHighlighted}
                             deferImageDetailUpgrade={isResizing && resizingElementId === el.id}
+                            preferDirectPreview={el.type === 'image' && !!directPreviewBounds && boundsIntersect(getCanvasElementBounds(el), directPreviewBounds)}
                             imageDetailRequestKey={imageDetailRequestVersions[el.id]}
                             dragPreviewOffset={dragPreviewOffset}
                             zIndex={baseZIndex}
@@ -1052,6 +1068,7 @@ export function CanvasAreaContentLayer({
                         className="canvas-multi-selection-bounds pointer-events-none absolute z-40 rounded-xl border-2 border-blue-500/85 bg-blue-500/[0.03] shadow-[0_0_0_1px_rgba(59,130,246,0.15)]"
                         style={{
                             left: toLayerPx(multiSelectionBounds.minX - 8),
+                            zIndex: renderZIndexById.size + 1,
                             top: toLayerPx(multiSelectionBounds.minY - 8),
                             width: toLayerPx(multiSelectionBounds.width + 16),
                             height: toLayerPx(multiSelectionBounds.height + 16),

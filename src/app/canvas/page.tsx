@@ -20,10 +20,10 @@ import { CanvasFeedbackOverlays } from './CanvasFeedbackOverlays';
 import { CanvasFloatingToolPanels } from './CanvasFloatingToolPanels';
 import { CanvasHeader } from './CanvasHeader';
 import { CanvasSideDockPanels } from './CanvasSideDockPanels';
-import { CANVAS_SHORTCUT_SECTIONS } from './canvas-shortcut-sections';
 import { buildAiCanvasSelectionSummary } from './ai-canvas-plan';
 import { areChunkResidencyStatesEqual } from './canvas-compare-utils';
 import type { CanvasAreaDomains } from '@/components/lovart/canvas-area-domains';
+import type { FloatingPanelScreenPosition } from '@/components/lovart/floating-panel-position';
 import {
     buildBelowElementDisplayMetricsOptions as createBelowElementDisplayMetricsOptions,
     buildBelowSourceImageResultElement as createBelowSourceImageResultElement,
@@ -82,7 +82,7 @@ import {
     type CanvasChunkManifestEntry,
     type CanvasChunkStats,
 } from './project-storage';
-import { getWorkbenchSettings, hasDirectoryPickerSupport, requestAutoSaveDirectoryHandle, requestPersistentStorage, saveBlobToAutoSaveDirectory, saveWorkbenchSettings, subscribeWorkbenchSettingsChange, type StorageEstimateInfo, type WorkbenchSettings, getStorageEstimateInfo } from '@/lib/workbench-settings';
+import { getWorkbenchSettings, requestPersistentStorage, saveBlobToAutoSaveDirectory, subscribeWorkbenchSettingsChange, type StorageEstimateInfo, type WorkbenchSettings, getStorageEstimateInfo } from '@/lib/workbench-settings';
 import { v4 as uuidv4 } from 'uuid';
 import {
     STORAGE_WARN_THRESHOLD,
@@ -169,8 +169,7 @@ function LovartCanvasContent() {
         loadedElements: 0,
         totalElements: 0,
     });
-    const [showCommandPalette, setShowCommandPalette] = useState(false);
-    const [showShortcutHelp, setShowShortcutHelp] = useState(false);
+    const [utilityDialog, setUtilityDialog] = useState<'commands' | 'shortcuts' | null>(null);
     const [shortcutFeedback, setShortcutFeedback] = useState<{ label: string; shortcut: string } | null>(null);
     const [pinnedChunkIds, setPinnedChunkIds] = useState<string[]>([]);
     const [chunkResidency, setChunkResidency] = useState<ChunkResidencyState>({
@@ -332,7 +331,8 @@ function LovartCanvasContent() {
                     return prev;
                 }
 
-                const { [elementId]: _removed, ...rest } = prev;
+                const rest = { ...prev };
+                delete rest[elementId];
                 return rest;
             });
         }, GENERATOR_CREATION_ANIMATION_MS + 40);
@@ -358,36 +358,6 @@ function LovartCanvasContent() {
     const projectReferenceItems = useProjectAssetCollection(referenceLibraryStoreConfig, currentProjectId);
     const pinnedChunkProjectIdRef = useRef<string | null>(projectId);
     const storageWarnedRef = useRef(false);
-
-    const {
-        canvasImages,
-        chatExpanded,
-        chatPanelMode,
-        closeChat,
-        closeHistory,
-        closeLayers,
-        closeMedia,
-        closeReferences,
-        isQueuePanelCollapsed,
-        marks,
-        openChat,
-        selectedModel,
-        setChatPanelMode,
-        setSelectedModel,
-        showChat,
-        showHistory,
-        showLayers,
-        showMedia,
-        showReferences,
-        sideDockOffset,
-        toggleChat,
-        toggleChatExpanded,
-        toggleHistory,
-        toggleMedia,
-        toggleLayers,
-        toggleQueuePanelCollapsed,
-        toggleReferences,
-    } = useCanvasWorkbenchPanels({ elements });
 
     useEffect(() => {
         if (!currentProjectId || projectMediaItems.length === 0) {
@@ -507,6 +477,72 @@ function LovartCanvasContent() {
         showToast,
     });
 
+    const [storyboardPlannerCollapsed, setStoryboardPlannerCollapsed] = useState(false);
+    const [storyboardReferencePickSourceId, setStoryboardReferencePickSourceId] = useState<string | null>(null);
+    const [anchoredStoryboardSourceId, setAnchoredStoryboardSourceId] = useState<string | null>(null);
+    const storyboardPlannerSourceElement = useMemo(() => {
+        if (!storyboardPlannerSourceElementId) {
+            return null;
+        }
+
+        const element = elements.find((item) => item.id === storyboardPlannerSourceElementId);
+        if (!element || element.type !== 'image' || !element.content) {
+            return null;
+        }
+
+        return element;
+    }, [elements, storyboardPlannerSourceElementId]);
+
+    const isPickingStoryboardReference = !!storyboardPlannerSourceElement
+        && storyboardReferencePickSourceId === storyboardPlannerSourceElement.id;
+    const storyboardDockMode = !storyboardPlannerSourceElement
+        ? null
+        : storyboardPlannerCollapsed || isPickingStoryboardReference
+            ? 'collapsed'
+            : anchoredStoryboardSourceId === storyboardPlannerSourceElement.id ? 'anchored' : 'docked';
+    const handleStoryboardPlannerPlacementChange = useCallback((placement: FloatingPanelScreenPosition['placement']) => {
+        setAnchoredStoryboardSourceId(placement === 'right' ? storyboardPlannerSourceElementId : null);
+    }, [storyboardPlannerSourceElementId]);
+    const handleCloseStoryboardDock = useCallback(
+        () => setStoryboardPlannerSourceElementId(null),
+        [setStoryboardPlannerSourceElementId],
+    );
+
+    const {
+        canvasImages,
+        chatExpanded,
+        chatPanelMode,
+        closeChat,
+        closeSidePanel,
+        isChatMounted,
+        isQueuePanelCollapsed,
+        isWideViewport,
+        marks,
+        openChat,
+        rightWorkbenchOffset,
+        selectedModel,
+        setChatPanelMode,
+        setSelectedModel,
+        showChat,
+        showHistory,
+        showLayers,
+        showMedia,
+        showReferences,
+        sideDock,
+        toggleChat,
+        toggleChatExpanded,
+        toggleHistory,
+        toggleMedia,
+        toggleLayers,
+        toggleQueuePanelCollapsed,
+        toggleReferences,
+        toggleSidePanelPin,
+    } = useCanvasWorkbenchPanels({
+        elements,
+        storyboardDockMode,
+        onCloseStoryboardDock: handleCloseStoryboardDock,
+    });
+
     const {
         handleUseProjectReferenceImage,
         saveProjectReferenceFromElement,
@@ -540,6 +576,7 @@ function LovartCanvasContent() {
         showToast(`已取消${taskLabel}`, 'info');
     }, [showToast]);
 
+    const handleFinishCanvasSelect = useCallback(() => setStoryboardReferencePickSourceId(null), []);
     const {
         canvasSelectMode,
         handleCancelCanvasSelect,
@@ -554,7 +591,19 @@ function LovartCanvasContent() {
         setSelectedIds,
         openChat,
         showToast,
+        onFinishCanvasSelect: handleFinishCanvasSelect,
     });
+
+    const handleRequestStoryboardReference = useCallback((sourceElementId: string) => {
+        setStoryboardReferencePickSourceId(sourceElementId);
+        handleRequestCanvasSelectImage(sourceElementId);
+    }, [handleRequestCanvasSelectImage]);
+
+    useEffect(() => {
+        if (storyboardReferencePickSourceId && storyboardPlannerSourceElement?.id !== storyboardReferencePickSourceId) {
+            handleCancelCanvasSelect();
+        }
+    }, [handleCancelCanvasSelect, storyboardPlannerSourceElement?.id, storyboardReferencePickSourceId]);
 
     const chunkStructureSignature = useMemo(() => buildCanvasChunkStructureSignature(elements), [elements]);
     const chunkSummary = useMemo(() => {
@@ -739,7 +788,6 @@ function LovartCanvasContent() {
     const {
         renderMetrics,
         handleRenderMetricsChange,
-        rightWorkbenchOffset,
         benchmarkPanelRightOffset,
         handleZoomIn,
         handleZoomOut,
@@ -750,13 +798,7 @@ function LovartCanvasContent() {
         elements,
         setScale,
         setPan,
-        showChat,
-        chatPanelMode,
-        chatExpanded,
-        showLayers,
-        showHistory,
-        showMedia,
-        sideDockOffset,
+        rightWorkbenchOffset,
     });
 
     const handleGeneratorSubmittingChange = useCallback((elementId: string, submitting: boolean, liveParams?: ImageOutputSettings & { prompt?: string; model?: string; aspectRatio?: string; imageSize?: string; quality?: string; duration?: string; generateCount?: number; resolution?: string }, completion?: { outcome: 'succeeded' | 'failed' | 'interrupted' }) => {
@@ -978,34 +1020,6 @@ function LovartCanvasContent() {
         recordProjectMediaItem,
     });
 
-    const handleToggleAutoSaveGenerated = useCallback(async () => {
-        if (workbenchSettings.autoSaveGenerated) {
-            const next = { ...workbenchSettings, autoSaveGenerated: false };
-            setWorkbenchSettings(next);
-            saveWorkbenchSettings(next);
-            showToast('已关闭生成结果自动落盘', 'info');
-            return;
-        }
-
-        if (hasDirectoryPickerSupport()) {
-            try {
-                const handle = await requestAutoSaveDirectoryHandle();
-                if (!handle) {
-                    showToast('当前浏览器不支持目录写入，将回退为普通下载', 'info');
-                }
-            } catch (error) {
-                console.warn('[Workbench] Directory picker cancelled:', error);
-                showToast('未选择自动保存目录', 'info');
-                return;
-            }
-        }
-
-        const next = { ...workbenchSettings, autoSaveGenerated: true };
-        setWorkbenchSettings(next);
-        saveWorkbenchSettings(next);
-        showToast('已开启生成结果自动落盘', 'success');
-    }, [showToast, workbenchSettings]);
-
     const mouseCanvasPosRef = useRef<{ x: number; y: number } | null>(null);
 
     const {
@@ -1171,9 +1185,10 @@ function LovartCanvasContent() {
     useEffect(() => {
         if (isDraggingElement) return;
         if (!spatialIndexNeedsRebuildRef.current) return;
-        spatialIndexRef.current.load(canvasRuntimeElements);
+        // Edits update this index at document scope, including chunks outside the viewport.
+        spatialIndexRef.current.load(elements);
         spatialIndexNeedsRebuildRef.current = false;
-    }, [canvasRuntimeElements, isDraggingElement, spatialIndexNeedsRebuildRef, spatialIndexRef]);
+    }, [elements, isDraggingElement, spatialIndexNeedsRebuildRef, spatialIndexRef]);
 
     // Space key for temporary hand tool
     const prevToolRef = useRef<string | null>(null);
@@ -1497,8 +1512,8 @@ function LovartCanvasContent() {
         handleZoomTo,
         removeElementsByIds,
         onDuplicateSelection: handleDuplicateSelection,
-        onOpenCommandPalette: () => setShowCommandPalette(true),
-        onOpenShortcutHelp: () => setShowShortcutHelp(true),
+        onOpenCommandPalette: () => setUtilityDialog('commands'),
+        onOpenShortcutHelp: () => setUtilityDialog('shortcuts'),
         onShortcutTriggered: announceShortcut,
         redo,
         saveProject,
@@ -1540,8 +1555,6 @@ function LovartCanvasContent() {
         replaceGeneratorWithPendingImage,
         finalizeGeneratedImageElement,
     });
-
-    const shortcutSections = CANVAS_SHORTCUT_SECTIONS;
 
     const commandActions = useCanvasCommandActions({
         activeTool,
@@ -1771,7 +1784,6 @@ function LovartCanvasContent() {
         panRef,
         setElements,
         setGeneratorSubmittingMap,
-        workbenchSettings,
         resolveElementReferenceImages,
         finalizeAiEditedImageElement,
         failGenerationTask,
@@ -2011,27 +2023,6 @@ function LovartCanvasContent() {
         [elementById, selectedIds],
     );
 
-    const storyboardPlannerSourceElement = useMemo(() => {
-        if (!storyboardPlannerSourceElementId) {
-            return null;
-        }
-
-        const element = elements.find((item) => item.id === storyboardPlannerSourceElementId);
-        if (!element || element.type !== 'image' || !element.content) {
-            return null;
-        }
-
-        return element;
-    }, [elements, storyboardPlannerSourceElementId]);
-
-    const storyboardPlannerPanelStyle = useMemo(() => {
-        if (!storyboardPlannerSourceElement) {
-            return undefined;
-        }
-
-        return getGeneratorOverlayStyle(storyboardPlannerSourceElement, scale, pan);
-    }, [pan, scale, storyboardPlannerSourceElement]);
-
     const selectedAnnotateImageElement = useMemo(() => {
         if (
             !annotateImageTargetId ||
@@ -2164,7 +2155,10 @@ function LovartCanvasContent() {
             onAnnotateImage: handleAnnotateImageRequest,
             onCropImage: handleCropImageRequest,
             onSplitStoryboard: handleSplitStoryboardRequest,
-            onStoryboardPlanFromImage: handleStoryboardPlanFromImage,
+            onStoryboardPlanFromImage: (element) => {
+                setStoryboardPlannerCollapsed(false);
+                handleStoryboardPlanFromImage(element);
+            },
         },
         export: {
             onDownloadElement: handleDownloadElement,
@@ -2193,7 +2187,7 @@ function LovartCanvasContent() {
             spatialIndex,
             resolvedImageSrcMap: runtimeImageRenderSrcs,
             onRenderMetricsChange: benchmarkMode ? handleRenderMetricsChange : undefined,
-            minimapRightOffset: rightWorkbenchOffset,
+            rightWorkbenchOffset,
             canvasTheme: workbenchSettings.canvasTheme,
         },
     };
@@ -2248,6 +2242,7 @@ function LovartCanvasContent() {
     return (
         <div
             className="canvas-page-shell relative h-screen w-full overflow-hidden"
+            style={{ '--canvas-right-workbench-offset': `${rightWorkbenchOffset}px` } as React.CSSProperties}
             data-testid="canvas-page"
             data-project-id={currentProjectId || ''}
         >
@@ -2256,45 +2251,34 @@ function LovartCanvasContent() {
                 isLoading={isLoading}
                 isSignedIn={!!user}
                 saveStatus={saveStatus}
-                elementCount={elements.length}
-                selectionCount={selectedIds.length}
-                historyCount={historySummary.patchCount}
-                referenceCount={projectReferenceItems.length}
                 showLayers={showLayers}
                 showHistory={showHistory}
                 showMedia={showMedia}
                 showReferences={showReferences}
                 showChat={showChat}
-                autoSaveGenerated={workbenchSettings.autoSaveGenerated}
+                commandActions={commandActions}
                 onTitleChange={handleTitleChange}
                 onToggleLayers={toggleLayers}
                 onToggleHistory={toggleHistory}
                 onToggleMedia={toggleMedia}
                 onToggleReferences={toggleReferences}
                 onToggleChat={toggleChat}
-                onOpenCommandPalette={() => setShowCommandPalette(true)}
-                onOpenShortcutHelp={() => setShowShortcutHelp(true)}
-                onToggleAutoSaveGenerated={() => void handleToggleAutoSaveGenerated()}
             />
 
-            <CanvasCommandPalette
-                visible={showCommandPalette}
-                actions={commandActions}
-                onClose={() => setShowCommandPalette(false)}
-            />
+            {utilityDialog === 'commands' && (
+                <CanvasCommandPalette actions={commandActions} onClose={() => setUtilityDialog(null)} />
+            )}
 
-            <CanvasShortcutHelp
-                visible={showShortcutHelp}
-                sections={shortcutSections}
-                onClose={() => setShowShortcutHelp(false)}
-            />
+            {utilityDialog === 'shortcuts' && (
+                <CanvasShortcutHelp onClose={() => setUtilityDialog(null)} />
+            )}
 
             {/* AI Designer Panel */}
-            {showChat && (
-                <div className={`absolute z-40 animate-in duration-300 ${
+            {isChatMounted && (
+                <div hidden={!showChat} className={`absolute animate-in duration-300 ${
                     chatPanelMode === 'bottom'
-                        ? `left-4 right-4 bottom-4 h-[350px] slide-in-from-bottom-4`
-                        : `right-4 top-20 bottom-4 slide-in-from-right-4 ${
+                        ? 'z-[136] left-4 right-4 bottom-4 h-[350px] slide-in-from-bottom-4'
+                        : `z-40 canvas-side-panel right-4 bottom-4 max-w-[calc(100%-2rem)] slide-in-from-right-4 ${
                             chatExpanded ? 'w-[700px]' : 'w-[400px]'
                         }`
                 } transition-all`}>
@@ -2319,11 +2303,10 @@ function LovartCanvasContent() {
             )}
 
             <CanvasSideDockPanels
-                showLayers={showLayers}
-                showHistory={showHistory}
-                showMedia={showMedia}
-                showReferences={showReferences}
-                sideDockOffset={sideDockOffset}
+                key={currentProjectId}
+                dock={sideDock}
+                onClosePanel={closeSidePanel}
+                onTogglePin={toggleSidePanelPin}
                 layersProps={{
                     elements,
                     selectedIds,
@@ -2346,7 +2329,6 @@ function LovartCanvasContent() {
                     onDeleteSelection: handleDeleteLayerSelection,
                     historySummary,
                     historyTimeline,
-                    onClose: closeLayers,
                 }}
                 historyProps={{
                     summary: historySummary,
@@ -2363,12 +2345,10 @@ function LovartCanvasContent() {
                     },
                     onTogglePinnedChunk: handleTogglePinnedChunk,
                     onLocateChunk: handleLocateChunk,
-                    onClose: closeHistory,
                 }}
                 mediaProps={{
                     items: projectMediaItems,
                     referenceImages: projectReferenceItems.map((item) => item.image),
-                    onClose: closeMedia,
                     onClearAll: handleClearProjectMediaHistory,
                     onSaveAsReference: saveProjectReferenceFromMediaItem,
                     onLocateSource: handleLocateProjectMediaSource,
@@ -2376,7 +2356,6 @@ function LovartCanvasContent() {
                 }}
                 referenceProps={{
                     items: projectReferenceItems,
-                    onClose: closeReferences,
                     onClearAll: handleClearProjectReferences,
                     onDeleteItem: handleDeleteProjectReferenceItem,
                     onDeleteItems: handleDeleteProjectReferenceItems,
@@ -2434,7 +2413,13 @@ function LovartCanvasContent() {
                     selectedGeneratorElement={selectedGeneratorElement}
                     selectedGeneratorPanelStyle={selectedGeneratorPanelStyle}
                     storyboardPlannerSourceElement={storyboardPlannerSourceElement}
-                    storyboardPlannerPanelStyle={storyboardPlannerPanelStyle}
+                    storyboardPlannerDock={{
+                        collapsed: storyboardPlannerCollapsed,
+                        isPickingReference: isPickingStoryboardReference,
+                        anchorToImage: isWideViewport,
+                        onPlacementChange: handleStoryboardPlannerPlacementChange,
+                        onToggleCollapsed: () => setStoryboardPlannerCollapsed((previous) => !previous),
+                    }}
                     selectedModel={selectedModel}
                     projectReferenceItems={projectReferenceItems}
                     generatorPanelCanvasImages={generatorPanelCanvasImages}
@@ -2457,14 +2442,15 @@ function LovartCanvasContent() {
                     onRecoverVideoTask={handleRecoverVideoTask}
                     onRecordProjectMediaItem={recordProjectMediaItem}
                     onClearSelection={() => setSelectedIds([])}
-                    onCloseStoryboardPlannerSource={() => setStoryboardPlannerSourceElementId(null)}
+                    onRequestStoryboardReference={handleRequestStoryboardReference}
+                    onCloseStoryboardPlannerSource={handleCloseStoryboardDock}
                     storyboardExportProps={{
                         isOpen: isStoryboardExportOpen,
                         selectedElements: selectedStoryboardExportElements,
                         isSubmitting: isStoryboardExportSubmitting,
                         submitStatusText: storyboardExportSubmitStatus,
                         onApplyToCanvas: handleStoryboardExportItemsChange,
-                        onLocateItem: focusCanvasElement,
+                        onLocateItem: (id) => focusCanvasElement(id, { select: false }),
                         onCancelSubmit: () => cancelImageWorkerTask('分镜表导出'),
                         onClose: () => setIsStoryboardExportOpen(false),
                         onSubmit: (options, orderedItems) => void handleExportStoryboard(options, orderedItems),

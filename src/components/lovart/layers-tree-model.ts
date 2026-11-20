@@ -29,7 +29,7 @@ const LAYER_ROW_BASE_HEIGHT = 36;
 const LAYER_ROW_SELECTED_ACTIONS_HEIGHT = 28;
 const LAYER_ROW_STORYBOARD_META_HEIGHT = 140;
 const LAYER_ROW_NEST_TARGET_HEIGHT = 32;
-const LAYER_ROW_GAP_HEIGHT = 4;
+const LAYER_ROW_DRAG_TARGET_EXTRA_HEIGHT = 4;
 const LAYER_ROW_OVERSCAN = 8;
 
 export function getLayerLabel(element: CanvasElement) {
@@ -152,7 +152,7 @@ export const LayerTreeBuilder = {
                     + (selected ? LAYER_ROW_SELECTED_ACTIONS_HEIGHT : 0)
                     + (storyboardMetaVisible ? LAYER_ROW_STORYBOARD_META_HEIGHT : 0)
                     + (node.element.type === 'frame' && draggingId && draggingId !== node.element.id ? LAYER_ROW_NEST_TARGET_HEIGHT : 0)
-                    + LAYER_ROW_GAP_HEIGHT;
+                    + (draggingId ? LAYER_ROW_DRAG_TARGET_EXTRA_HEIGHT : 0);
 
                 rows.push({
                     element: node.element,

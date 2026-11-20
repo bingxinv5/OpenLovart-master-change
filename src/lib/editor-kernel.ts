@@ -97,7 +97,7 @@ export interface IImageStore {
     /** Get a Blob URL with LOD selection based on display size */
     getImageBlobUrlWithLOD(content: string, displayPixels: number): Promise<string | null>;
     /** Get a Blob URL and the actual resolved LOD level used for that request */
-    getImageBlobUrlWithLODResolution(content: string, displayPixels: number): Promise<{ url: string; resolvedLevel: number | null } | null>;
+    getImageBlobUrlWithLODResolution(content: string, displayPixels: number, options?: { exactLevelOnly?: boolean }): Promise<{ url: string; resolvedLevel: number | null } | null>;
     /** Inspect which image-store LOD levels currently exist for a ref */
     inspectImageStoredLodLevels(content: string): Promise<{ hasBase: boolean; levels: number[] } | null>;
     /** Get a full-resolution Blob URL */
@@ -181,6 +181,7 @@ export {
   saveImageBlob,
   getImageAnimationSource,
   getImageStaticPreview,
+  acquireCachedImageThumbnail,
   acquireImageStaticPreview,
   acquireOriginalImagePreview,
   type ImagePreviewResource,

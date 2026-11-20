@@ -1,16 +1,18 @@
 "use client";
 
-import React, { useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Highlighter, Loader2, Palette, Type, X } from 'lucide-react';
-import type { CanvasElement } from './canvas-types';
-import { buildFloatingPanelPositionClassName, buildFloatingPanelPositionCss } from './floating-panel-position';
-import { buildDefaultNamePrefix } from './panel-defaults';
-import { useToolPresets } from './useToolPresets';
+import { useState } from 'react';
+import { PencilLine } from 'lucide-react';
 import type { AnnotateImageOptions, AnnotateLabelPosition } from '@/lib/image-annotate';
+import { clampMarkerNumber } from '@/lib/number-utils';
+import type { CanvasElement } from './canvas-types';
+import { ImageToolPanel, imageToolInputClass, type ImageToolPanelPosition } from './ImageToolPanel';
+import { ImageToolPresets } from './ImageToolPresets';
+import { buildDefaultNamePrefix } from './panel-defaults';
+import { WorkbenchImage } from './WorkbenchImage';
+import styles from './ImageToolPanel.module.css';
 
-interface AnnotateImagePanelProps {
+interface AnnotateImagePanelProps extends ImageToolPanelPosition {
   element: CanvasElement;
-  style: CSSProperties;
   isSubmitting?: boolean;
   submitStatusText?: string;
   onSubmit: (options: AnnotateImageOptions) => void;
@@ -27,256 +29,171 @@ const DEFAULT_OPTIONS: AnnotateImageOptions = {
   namePrefix: '',
 };
 
-const positionOptions: Array<{ id: AnnotateLabelPosition; label: string }> = [
+const positions: Array<{ id: AnnotateLabelPosition; label: string }> = [
   { id: 'top', label: '顶部' },
   { id: 'bottom', label: '底部' },
 ];
 
-const accentPresets = ['#7c3aed', '#ef4444', '#f59e0b', '#10b981', '#0ea5e9'];
-const accentPresetClasses: Record<string, string> = {
-  '#7c3aed': 'bg-violet-600',
-  '#ef4444': 'bg-red-500',
-  '#f59e0b': 'bg-amber-500',
-  '#10b981': 'bg-emerald-500',
-  '#0ea5e9': 'bg-sky-500',
-};
+const accentPresets = [
+  { color: '#7c3aed', label: '紫色' },
+  { color: '#ef4444', label: '红色' },
+  { color: '#f59e0b', label: '琥珀色' },
+  { color: '#10b981', label: '绿色' },
+  { color: '#0ea5e9', label: '蓝色' },
+];
 
 export function AnnotateImagePanel({
-  element,
-  style,
-  isSubmitting = false,
-  submitStatusText,
-  onSubmit,
-  onClose,
-  onCancelSubmit,
-}: AnnotateImagePanelProps) {
-  return (
-    <AnnotateImagePanelContent
-      key={element.id}
-      element={element}
-      style={style}
-      isSubmitting={isSubmitting}
-      submitStatusText={submitStatusText}
-      onSubmit={onSubmit}
-      onClose={onClose}
-      onCancelSubmit={onCancelSubmit}
-    />
-  );
-}
-
-function AnnotateImagePanelContent({
-  element,
-  style,
-  isSubmitting = false,
-  submitStatusText,
-  onSubmit,
-  onClose,
-  onCancelSubmit,
+  element, style, visualViewportRef, isSubmitting, submitStatusText, onSubmit, onClose, onCancelSubmit,
 }: AnnotateImagePanelProps) {
   const [options, setOptions] = useState<AnnotateImageOptions>(() => ({
     ...DEFAULT_OPTIONS,
     namePrefix: buildDefaultNamePrefix(element),
   }));
-  const { presetHint, presetName, presets, setPresetName, saveNamedPreset, rememberPreset, loadLastPreset, applyPreset, removePreset } = useToolPresets<AnnotateImageOptions>('annotate-image', '标注预设');
-  const [presetsExpanded, setPresetsExpanded] = useState(false);
+  const [imageRatio, setImageRatio] = useState(2);
 
   const updateField = <K extends keyof AnnotateImageOptions>(key: K, value: AnnotateImageOptions[K]) => {
-    setOptions((prev) => ({
-      ...prev,
-      [key]: value,
-    }));
+    setOptions((previous) => ({ ...previous, [key]: value }));
   };
-  const panelPositionClassName = buildFloatingPanelPositionClassName('annotate-image-panel-position', element.id);
-  const panelPositionCss = buildFloatingPanelPositionCss(panelPositionClassName, style);
+
+  const label = options.label.trim();
+  const note = options.note?.trim();
+  const marker = clampMarkerNumber(options.markerNumber);
+  const banner = (label || note) && (
+    <div
+      data-testid="annotation-preview-banner"
+      className="flex items-center gap-2 border-l-4 bg-[#0f172a] px-2.5 py-1.5 text-white"
+      style={{ borderLeftColor: options.accentColor }}
+    >
+      {marker !== undefined && (
+        <span style={{ backgroundColor: options.accentColor }} className="grid size-6 shrink-0 place-items-center rounded-full text-[10px] font-semibold tabular-nums">
+          {marker}
+        </span>
+      )}
+      <div className="min-w-0">
+        {label && <div className="line-clamp-1 break-words text-[12px] font-semibold">{label}</div>}
+        {note && <div className="line-clamp-2 break-words text-[10px] leading-4 text-slate-200">{note}</div>}
+      </div>
+    </div>
+  );
 
   return (
-    <>
-    <style>{panelPositionCss}</style>
-    <div
-      data-testid="annotate-image-panel"
-      className={`${panelPositionClassName} absolute z-[140] w-[360px] workbench-panel-elevated rounded-xl p-3`}
-      onMouseDown={(e) => e.stopPropagation()}
+    <ImageToolPanel
+      element={element}
+      style={style}
+      visualViewportRef={visualViewportRef}
+      testId="annotate-image-panel"
+      title="标注图片"
+      icon={PencilLine}
+      isSubmitting={isSubmitting}
+      submitStatusText={submitStatusText}
+      submitLabel="生成标注图"
+      submittingLabel="生成中…"
+      submitDisabled={!label}
+      onSubmit={() => onSubmit(options)}
+      onClose={onClose}
+      onCancelSubmit={onCancelSubmit}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-800">
-          <div className="flex h-5 w-5 items-center justify-center rounded bg-slate-800 text-white">
-            <Highlighter size={11} />
+      <figure aria-label="标注样式预览" className={styles.annotationStage}>
+        <div className="mx-auto" style={{ width: `min(100%, calc(var(--annotation-image-height) * ${imageRatio}))` }}>
+          {options.position === 'top' && banner}
+          <div style={{ aspectRatio: imageRatio }}>
+            <WorkbenchImage
+              content={element.content}
+              alt="待标注图片"
+              fit="contain"
+              deferFinalUpgrade
+              showSurface={false}
+              containerClassName="h-full w-full"
+              onLoad={(event) => {
+                const { naturalWidth, naturalHeight } = event.currentTarget;
+                if (naturalWidth && naturalHeight) setImageRatio(naturalWidth / naturalHeight);
+              }}
+            />
           </div>
-          <span>标注图片</span>
+          {options.position === 'bottom' && banner}
         </div>
-        <button
-          type="button"
-          onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose}
-          className="flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-          title={isSubmitting ? '取消任务' : '关闭'}
-        >
-          <X size={12} />
-        </button>
-      </div>
+      </figure>
 
-      {/* 命名前缀 — inline */}
-      <div className="mt-2.5 flex items-center gap-2 border-b border-slate-100 pb-2">
-        <span className="flex-shrink-0 text-[11px] font-medium text-slate-500">命名前缀</span>
+      <label className={styles.field}>
+        <span>标题</span>
         <input
           type="text"
-          value={options.namePrefix || ''}
-          onChange={(e) => updateField('namePrefix', e.target.value)}
-          placeholder="如：镜头A"
-          className="min-w-0 flex-1 text-[12px] font-medium text-slate-800 outline-none placeholder:text-slate-300"
+          value={options.label}
+          onChange={(event) => updateField('label', event.target.value)}
+          placeholder="例如：镜头 01 / 主视觉 / 重点说明"
+          className={imageToolInputClass}
+        />
+      </label>
+      <label className={styles.field}>
+        <span>备注</span>
+        <textarea
+          value={options.note || ''}
+          onChange={(event) => updateField('note', event.target.value)}
+          placeholder="补充信息（选填）"
+          rows={2}
+          className={`${imageToolInputClass} resize-none`}
+        />
+      </label>
+
+      <div className="grid grid-cols-[76px_minmax(0,1fr)] gap-2.5">
+        <label className={styles.field}>
+          <span>序号</span>
+          <input
+            type="number"
+            min={1}
+            max={999}
+            value={options.markerNumber ?? 1}
+            onChange={(event) => updateField('markerNumber', Number(event.target.value))}
+            className={`${imageToolInputClass} tabular-nums`}
+          />
+        </label>
+        <div className={styles.field}>
+          <span>标注位置</span>
+          <div role="group" aria-label="标注位置" className="canvas-segmented-control grid grid-cols-2 rounded-lg p-0.5">
+            {positions.map(({ id, label: positionLabel }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => updateField('position', id)}
+                aria-pressed={options.position === id}
+                className={`canvas-segmented-option min-h-7 rounded-md px-2 text-xs ${options.position === id ? 'is-active' : ''}`}
+              >
+                {positionLabel}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div role="group" aria-label="强调色" className="flex flex-wrap items-center gap-2.5">
+        <span className="mr-0.5 text-xs font-medium text-[var(--canvas-text-secondary)]">强调色</span>
+        {accentPresets.map(({ color, label: colorLabel }) => (
+          <button
+            key={color}
+            type="button"
+            onClick={() => updateField('accentColor', color)}
+            style={{ backgroundColor: color }}
+            className={styles.swatch}
+            title={colorLabel}
+            aria-pressed={options.accentColor === color}
+          />
+        ))}
+        <input
+          type="color"
+          value={options.accentColor}
+          onChange={(event) => updateField('accentColor', event.target.value)}
+          className="canvas-settings-input size-6 cursor-pointer rounded-md p-0.5"
+          title="自定义颜色"
         />
       </div>
 
-      {/* 输入字段 — 统一容器 */}
-      <div className="mt-2 divide-y divide-slate-100 rounded-md border border-slate-200/60">
-        <label className="block px-3 py-2">
-          <div className="mb-1 flex items-center gap-1 text-[11px] font-medium text-slate-500">
-            <Type size={11} /> 标题
-          </div>
-          <input
-            type="text"
-            value={options.label}
-            onChange={(e) => updateField('label', e.target.value)}
-            placeholder="例如：镜头 01 / 主视觉 / 重点说明"
-            className="w-full bg-transparent text-[12px] text-slate-800 outline-none placeholder:text-slate-300"
-          />
-        </label>
-
-        <label className="block px-3 py-2">
-          <div className="mb-1 text-[11px] font-medium text-slate-500">备注</div>
-          <textarea
-            value={options.note || ''}
-            onChange={(e) => updateField('note', e.target.value)}
-            placeholder="补充信息，例如机位、动作、注意事项"
-            rows={2}
-            className="w-full resize-none bg-transparent text-[12px] text-slate-800 outline-none placeholder:text-slate-300"
-          />
-        </label>
-
-        <div className="flex items-center gap-3 px-3 py-2">
-          <label className="flex items-center gap-2">
-            <span className="text-[11px] font-medium text-slate-500">序号</span>
-            <input
-              type="number"
-              min={1}
-              max={999}
-              value={options.markerNumber ?? 1}
-              onChange={(e) => updateField('markerNumber', Number(e.target.value))}
-              className="w-14 rounded border border-slate-200 bg-white px-2 py-1 text-[12px] text-slate-800 outline-none"
-            />
-          </label>
-          <div className="ml-auto flex items-center gap-1.5">
-            <span className="text-[11px] font-medium text-slate-500">位置</span>
-            <div className="inline-flex rounded-md bg-slate-100 p-0.5">
-              {positionOptions.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => updateField('position', item.id)}
-                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    options.position === item.id
-                      ? 'bg-white text-slate-800 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 px-3 py-2">
-          <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
-            <Palette size={11} /> 强调色
-          </span>
-          <div className="flex items-center gap-1.5">
-            {accentPresets.map((color) => (
-              <button
-                key={color}
-                type="button"
-                onClick={() => updateField('accentColor', color)}
-                className={`h-5 w-5 rounded-full transition-all ${accentPresetClasses[color]} ${options.accentColor === color ? 'ring-2 ring-slate-800 ring-offset-1' : ''}`}
-                title={color}
-              />
-            ))}
-            <input
-              type="color"
-              value={options.accentColor}
-              onChange={(e) => updateField('accentColor', e.target.value)}
-              className="h-5 w-5 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
-              title="自定义颜色"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* 预设管理 — 默认折叠 */}
-      <div className="mt-2">
-        <button
-          type="button"
-          onClick={() => setPresetsExpanded((v) => !v)}
-          className="flex w-full items-center gap-1 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-700"
-        >
-          {presetsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-          <span>预设管理</span>
-          {presets.length > 0 && <span className="rounded bg-slate-100 px-1 py-px text-[10px] text-slate-400">{presets.length}</span>}
-          {presetHint && <span className="ml-auto text-[10px] text-slate-400">{presetHint}</span>}
-        </button>
-        {presetsExpanded && (
-          <div className="mt-1 space-y-1.5 rounded-md border border-slate-100 p-2">
-            {options.namePrefix?.trim() && (
-              <div className="text-[10px] text-slate-400">命名示例：{options.namePrefix.trim()} · 标注</div>
-            )}
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={presetName}
-                onChange={(e) => setPresetName(e.target.value)}
-                placeholder="预设名，如：产品标注卡"
-                className="h-6 min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 text-[11px] text-slate-700 outline-none placeholder:text-slate-300"
-              />
-              <button type="button" onClick={() => saveNamedPreset(options)} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50">保存</button>
-              <button type="button" onClick={() => rememberPreset(options)} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50">记住</button>
-              <button type="button" onClick={() => loadLastPreset((preset) => { setOptions((prev) => ({ ...prev, ...preset })); })} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50">上次</button>
-            </div>
-            {presets.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {presets.map((preset) => (
-                  <div key={preset.id} className="inline-flex items-center gap-1 rounded bg-slate-50 px-1.5 py-0.5">
-                    <button type="button" onClick={() => applyPreset(preset, (value) => { setOptions((prev) => ({ ...prev, ...value })); })} className="text-[10px] font-medium text-slate-700 hover:text-slate-900">{preset.name}</button>
-                    <button type="button" onClick={() => removePreset(preset)} className="text-[10px] text-slate-400 hover:text-red-500">×</button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* 底部操作 */}
-      <div className="mt-3 flex items-center justify-end gap-2">
-        {isSubmitting && submitStatusText && (
-          <span className="mr-auto text-[11px] text-slate-500">{submitStatusText}</span>
-        )}
-        <button
-          type="button"
-          onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose}
-          className="rounded-md border border-slate-200/60 px-3 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 transition-colors"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          onClick={() => onSubmit(options)}
-          disabled={isSubmitting || !options.label.trim()}
-          className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-[13px] font-medium text-white hover:bg-amber-600 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60 transition-colors"
-        >
-          {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Highlighter size={14} />}
-          <span>{isSubmitting ? '生成中...' : '生成标注图'}</span>
-        </button>
-      </div>
-    </div>
-    </>
+      <ImageToolPresets
+        tool="annotate-image"
+        defaultPresetName="标注预设"
+        options={options}
+        onNamePrefixChange={(namePrefix) => updateField('namePrefix', namePrefix)}
+        onApply={(preset) => setOptions((previous) => ({ ...previous, ...preset }))}
+      />
+    </ImageToolPanel>
   );
 }

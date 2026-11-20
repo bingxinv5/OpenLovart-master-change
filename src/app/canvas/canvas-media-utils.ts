@@ -7,7 +7,8 @@
 
 import type { CanvasElement } from '@/components/lovart/canvas-types';
 import type { WorkbenchSettings } from '@/lib/workbench-settings';
-import { isImageRef, saveImage } from '@/lib/editor-kernel';
+import { saveImage } from '@/lib/editor-kernel';
+import { collectElementImageRefs } from '@/lib/element-image-refs';
 import { pickProjectThumbnailCandidate } from '@/lib/project-thumbnail';
 import { getCachedVideoThumbnailDataUrl } from '@/lib/video-load-state';
 import { getViewportSize } from './canvas-focus';
@@ -191,9 +192,9 @@ export async function mapWithConcurrency<T, R>(
 // ── Collection Utilities ─────────────────────────────────────
 
 export function collectImageRefsFromElements(elements: CanvasElement[]): string[] {
-    return elements
-        .map(element => element.content)
-        .filter((content): content is string => typeof content === 'string' && isImageRef(content));
+    const refs = new Set<string>();
+    for (const element of elements) collectElementImageRefs(refs, element);
+    return Array.from(refs);
 }
 
 // ── UI Helper Utilities ──────────────────────────────────────

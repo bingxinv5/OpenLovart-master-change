@@ -32,6 +32,68 @@ let restoredSubmissionPollCount = 0;
 let restoredVideoPollCount = 0;
 let restoredChatImagePollCount = 0;
 
+async function waitForStoredElement(page, projectId, elementId, requireImageRef = false) {
+  return page.evaluate(async ({ projectId, elementId, requireImageRef }) => {
+    const read = req => new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const db = await read(indexedDB.open('lovart_local_db'));
+    try {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const row = await read(db.transaction('elements').objectStore('elements').get(`${projectId}::${elementId}`));
+        const element = row?.element_data;
+        if (element && (!requireImageRef || element.content?.startsWith('imgref://'))) return element;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error('画布元素未按预期写入项目 ' + projectId);
+    } finally { db.close(); }
+  }, { projectId, elementId, requireImageRef });
+}
+
+async function verifyLegacyImageMigration() {
+  const context = await browser.newContext();
+  try {
+    await context.addInitScript(() => {
+      if (localStorage.getItem('qa-legacy-seeded')) return;
+      const colors = ['red', 'blue'];
+      localStorage.setItem('lovart_db_projects', JSON.stringify(colors.map(id => ({ id, title: id, element_count: 1 }))));
+      localStorage.setItem('lovart_db_canvas_elements', JSON.stringify(colors.map(color => ({
+        project_id: color,
+        element_data: {
+          id: 'shared-image', type: 'image', x: 0, y: 0, width: 32, height: 32,
+          content: 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="${color}"/></svg>`),
+        },
+      }))));
+      localStorage.setItem('qa-legacy-seeded', '1');
+    });
+    const legacyPage = await context.newPage();
+    const refs = [];
+    for (const project of ['red', 'blue']) {
+      await legacyPage.goto(canvasUrl + '?id=' + project);
+      await legacyPage.locator('[data-element-id="shared-image"]').waitFor();
+      const element = await waitForStoredElement(legacyPage, project, 'shared-image', true);
+      refs.push(element.content);
+    }
+    const originals = await legacyPage.evaluate(async refs => {
+      const read = req => new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const db = await read(indexedDB.open('lovart_images'));
+      try {
+        return await Promise.all(refs.map(async ref => {
+          const blob = await read(db.transaction('blobs').objectStore('blobs').get(ref.slice('imgref://'.length)));
+          return await blob?.text() ?? '';
+        }));
+      } finally { db.close(); }
+    }, refs);
+    record('旧项目首次打开后保留同名元素的两份不同原图',
+      refs[0] !== refs[1] && originals[0].includes('fill="red"') && originals[1].includes('fill="blue"'));
+  } finally { await context.close(); }
+}
+
 async function clickContextMenuItem(label) {
   const item = page.getByText(label, { exact: true }).last();
   await item.waitFor({ state: 'visible', timeout: 10000 });
@@ -367,7 +429,7 @@ try {
   await page.screenshot({ path: path.join(outDir, '02-generation-restored.png'), fullPage: true });
 
   const pendingSubmissionElementId = await openGeneratorFromAddMenu(/图像生成器|图片生成器/);
-  await page.waitForTimeout(900);
+  await waitForStoredElement(page, projectId, pendingSubmissionElementId);
   record('可插入待恢复图片生成器节点', Boolean(pendingSubmissionElementId), pendingSubmissionElementId || 'missing');
 
   const pendingSubmissionSeeded = pendingSubmissionElementId
@@ -377,6 +439,7 @@ try {
         if (!parsed[pid]) parsed[pid] = {};
         parsed[pid][elementId] = {
           prompt: 'QA 提交中断图片任务',
+          providerId: 'bltcy',
           model: 'gpt-image-1',
           aspectRatio: '1:1',
           imageSize: '1024x1024',
@@ -656,6 +719,7 @@ try {
 
   const cleaned = await cleanupProject(persistedTitle);
   record('回收测试项目', cleaned, persistedTitle);
+  await verifyLegacyImageMigration();
 } catch (error) {
   record('画布持久化自动化脚本执行', false, error instanceof Error ? error.message : String(error));
   await page.screenshot({ path: path.join(outDir, 'error.png'), fullPage: true }).catch(() => {});

@@ -12,6 +12,7 @@ export class LocalImageScheduler {
     this.jobs = new Map();
     this.queue = [];
     this.runtime = null;
+    this.pendingRuntime = null;
     this.activeJob = null;
     this.running = false;
     this.stopping = false;
@@ -37,7 +38,8 @@ export class LocalImageScheduler {
   get(id) {
     const job = this.jobs.get(id);
     if (!job) return null;
-    const { request: _request, ...publicJob } = job;
+    const publicJob = { ...job };
+    delete publicJob.request;
     return publicJob;
   }
 
@@ -55,6 +57,7 @@ export class LocalImageScheduler {
       await this.runtime.adapter.stop(this.runtime.handle);
       this.runtime = null;
     }
+    if (this.stopping) throw new Error('本机服务已关闭');
     const config = this.runtimeConfigs[model];
     if (!config) throw new Error(`本机模型 ${model} 未配置启动参数`);
     const adapter = this.adapters[config.adapter];
@@ -74,16 +77,22 @@ export class LocalImageScheduler {
         job.status = 'generating';
         job.progress = 2;
         try {
-          const runtime = await this.ensureRuntime(job.model);
-          job.imageData = await runtime.adapter.generate(runtime.handle, job.request, (progress) => {
+          this.pendingRuntime = this.ensureRuntime(job.model);
+          const runtime = await this.pendingRuntime;
+          this.pendingRuntime = null;
+          if (this.stopping) throw new Error('本机服务已关闭');
+          const imageData = await runtime.adapter.generate(runtime.handle, job.request, (progress) => {
             job.progress = Math.max(2, Math.min(99, Number(progress) || 2));
           });
+          if (this.stopping) throw new Error('本机服务已关闭');
+          job.imageData = imageData;
           job.status = 'completed';
           job.progress = 100;
         } catch (error) {
           job.status = 'failed';
           job.error = error instanceof Error ? error.message : '本机生图失败';
         } finally {
+          this.pendingRuntime = null;
           delete job.request;
           job.finishedAt = Date.now();
           this.activeJob = null;
@@ -111,6 +120,9 @@ export class LocalImageScheduler {
       job.finishedAt = Date.now();
     }
     this.queue = [];
+    // Startup may already have spawned a native process whose handle is still
+    // awaiting its health check. Wait for ownership before stopping it.
+    await this.pendingRuntime?.catch(() => {});
     if (this.runtime) {
       await this.runtime.adapter.stop(this.runtime.handle);
       this.runtime = null;

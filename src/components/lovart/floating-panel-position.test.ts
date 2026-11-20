@@ -12,6 +12,47 @@ const anchor = {
 };
 
 describe('resolveFloatingPanelScreenPosition', () => {
+    const storyboardPanel = {
+        viewport: { scale: 1, pan: { x: 0, y: 0 } },
+        panelWidth: 420,
+        panelHeight: 336,
+        viewportWidth: 2536,
+        viewportHeight: 1310,
+        gap: 16,
+        marginTop: 64,
+        marginLeft: 76,
+        sidePlacement: 'right-or-dock' as const,
+    };
+
+    it('aligns storyboard planning with the image when its right side fits', () => {
+        expect(resolveFloatingPanelScreenPosition({
+            ...storyboardPanel,
+            anchor: { x: 639, y: 346, width: 814, height: 352 },
+        })).toEqual({ left: 1469, top: 346, placement: 'right' });
+    });
+
+    it('uses the right dock when the image leaves too little room on its right', () => {
+        expect(resolveFloatingPanelScreenPosition({
+            ...storyboardPanel,
+            anchor: { x: 1560, y: 410, width: 640, height: 340 },
+        })).toEqual({ left: 2100, top: 64, placement: 'dock' });
+    });
+
+    it('clears a generation panel that extends beyond the edge of the source image', () => {
+        expect(resolveFloatingPanelScreenPosition({
+            ...storyboardPanel,
+            anchor: { x: 610, y: 346, width: 590, height: 262 },
+            avoidBounds: { x: 545, y: 629, width: 720, height: 214 },
+        })).toEqual({ left: 1281, top: 346, placement: 'right' });
+    });
+
+    it('keeps the controls in view when an adjacent panel would extend below the viewport', () => {
+        expect(resolveFloatingPanelScreenPosition({
+            ...storyboardPanel,
+            anchor: { x: 639, y: 1230, width: 814, height: 352 },
+        })).toEqual({ left: 1469, top: 958, placement: 'right' });
+    });
+
     it('keeps image panels clear of the persistent left tools and top navigation', () => {
         const position = resolveFloatingPanelScreenPosition({ anchor: { x: 188, y: 151, width: 400, height: 400 },
             viewport: { scale: 1, pan: { x: 0, y: 0 } }, panelWidth: 620, panelHeight: 240, panelScale: 1.16,

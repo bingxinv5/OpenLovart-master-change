@@ -5,6 +5,10 @@ on:
     paths:
       - 'src/**'
       - 'scripts/**'
+      - 'local-image-service/**'
+      - 'upscayl-api/**'
+      - 'qwen-image-service/**'
+      - '*config.*'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/canvas-qa.yml'
@@ -36,6 +40,12 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Check source and canvas boundaries
+        run: npm run lint && npm run check:canvas-boundaries
+
+      - name: Run unit tests
+        run: npm test && npm run test:local-image
 
       - name: Start Next dev server
         shell: bash

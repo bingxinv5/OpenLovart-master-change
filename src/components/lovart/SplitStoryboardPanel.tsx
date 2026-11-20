@@ -1,16 +1,19 @@
 "use client";
 
-import React, { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { ChevronDown, Loader2, Scissors, Sparkles, X, Zap } from 'lucide-react';
-import type { CanvasElement } from './canvas-types';
-import { buildFloatingPanelPositionClassName, buildFloatingPanelPositionCss } from './floating-panel-position';
-import { buildDefaultNamePrefix } from './panel-defaults';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Grid3X3, Loader2, Sparkles } from 'lucide-react';
 import type { StoryboardSplitOptions } from '@/lib/storyboard-split';
+import { resolveStoryboardSplitCells } from '@/lib/storyboard-split-geometry';
+import { clampInt } from '@/lib/number-utils';
 import { checkUpscaleApiHealth, UPSCALE_MODELS } from '@/lib/upscale-api';
+import type { CanvasElement } from './canvas-types';
+import { ImageToolDisclosure, ImageToolPanel, imageToolInputClass, type ImageToolPanelPosition } from './ImageToolPanel';
+import { ImageToolPreview, type ImageToolPreviewSize } from './ImageToolPreview';
+import { buildDefaultNamePrefix } from './panel-defaults';
+import styles from './ImageToolPanel.module.css';
 
-interface SplitStoryboardPanelProps {
+interface SplitStoryboardPanelProps extends ImageToolPanelPosition {
   element: CanvasElement;
-  style: CSSProperties;
   isSubmitting?: boolean;
   submitStatusText?: string;
   onSubmit: (options: StoryboardSplitOptions) => void;
@@ -29,280 +32,210 @@ const DEFAULT_OPTIONS: StoryboardSplitOptions = {
   upscaleScale: 4,
 };
 
-export function SplitStoryboardPanel({
-  element,
-  style,
-  isSubmitting = false,
-  submitStatusText,
-  onSubmit,
-  onClose,
-  onCancelSubmit,
-}: SplitStoryboardPanelProps) {
-  return (
-    <SplitStoryboardPanelContent
-      key={element.id}
-      element={element}
-      style={style}
-      isSubmitting={isSubmitting}
-      submitStatusText={submitStatusText}
-      onSubmit={onSubmit}
-      onClose={onClose}
-      onCancelSubmit={onCancelSubmit}
-    />
-  );
-}
+const layoutFields = [{ key: 'rows', label: '行数' }, { key: 'cols', label: '列数' }] as const;
+const spacingFields = [{ key: 'gap', label: '间距 (px)' }, { key: 'padding', label: '边距 (px)' }] as const;
 
-function SplitStoryboardPanelContent({
-  element,
-  style,
-  isSubmitting = false,
-  submitStatusText,
-  onSubmit,
-  onClose,
-  onCancelSubmit,
+export function SplitStoryboardPanel({
+  element, style, visualViewportRef, isSubmitting, submitStatusText, onSubmit, onClose, onCancelSubmit,
 }: SplitStoryboardPanelProps) {
   const [options, setOptions] = useState<StoryboardSplitOptions>(() => ({
     ...DEFAULT_OPTIONS,
     namePrefix: buildDefaultNamePrefix(element),
   }));
+  const [imageSize, setImageSize] = useState<ImageToolPreviewSize | null>(null);
   const [apiStatus, setApiStatus] = useState<'checking' | 'ok' | 'fail'>('checking');
-  const [apiGpu, setApiGpu] = useState<string>('');
+  const [apiGpu, setApiGpu] = useState('');
 
   const checkApi = useCallback(async () => {
     setApiStatus('checking');
     const result = await checkUpscaleApiHealth();
     setApiStatus(result.ok ? 'ok' : 'fail');
-    if (result.gpu) setApiGpu(result.gpu);
+    setApiGpu(result.gpu || '');
   }, []);
 
   useEffect(() => {
     let cancelled = false;
-
     if (options.upscaleEnabled) {
       queueMicrotask(() => {
-        if (cancelled) return;
-        void checkApi();
+        if (!cancelled) void checkApi();
       });
     }
-
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [options.upscaleEnabled, checkApi]);
 
   const updateField = <K extends keyof StoryboardSplitOptions>(key: K, value: StoryboardSplitOptions[K]) => {
-    setOptions((prev) => ({
-      ...prev,
-      [key]: typeof value === 'number'
-        ? (Number.isFinite(value) ? value : 0)
-        : value,
+    setOptions((previous) => ({
+      ...previous,
+      [key]: typeof value === 'number' && !Number.isFinite(value) ? 0 : value,
     }));
   };
-  const panelPositionClassName = buildFloatingPanelPositionClassName('split-storyboard-panel-position', element.id);
-  const panelPositionCss = buildFloatingPanelPositionCss(panelPositionClassName, style);
+
+  const rows = clampInt(options.rows, 1, 12);
+  const cols = clampInt(options.cols, 1, 12);
+  const { gap, padding } = options;
+  const preview = useMemo(() => {
+    if (!imageSize) return null;
+    try {
+      const cells = resolveStoryboardSplitCells({ sourceWidth: imageSize.width, sourceHeight: imageSize.height, rows, cols, gap, padding });
+      return { cells, error: '' };
+    } catch (error) {
+      return { cells: [], error: error instanceof Error ? error.message : '切割范围无效' };
+    }
+  }, [cols, gap, imageSize, padding, rows]);
 
   return (
-    <>
-    <style>{panelPositionCss}</style>
-    <div
-      data-testid="split-storyboard-panel"
-      className={`${panelPositionClassName} absolute z-[140] w-[360px] workbench-panel-elevated rounded-xl p-3`}
-      onMouseDown={(e) => e.stopPropagation()}
+    <ImageToolPanel
+      element={element}
+      style={style}
+      visualViewportRef={visualViewportRef}
+      testId="split-storyboard-panel"
+      title="分镜切割"
+      icon={Grid3X3}
+      isSubmitting={isSubmitting}
+      submitStatusText={submitStatusText}
+      submitLabel="开始切割"
+      submittingLabel="切割中…"
+      submitDisabled={!!preview?.error}
+      summary={<span className="tabular-nums">预计输出 {rows * cols} 张{options.upscaleEnabled && ` · ${options.upscaleScale || 4}×`}</span>}
+      onSubmit={() => onSubmit({ ...options, rows, cols })}
+      onClose={onClose}
+      onCancelSubmit={onCancelSubmit}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-800">
-          <div className="flex h-5 w-5 items-center justify-center rounded bg-slate-800 text-white">
-            <Scissors size={11} />
-          </div>
-          <span>分镜切割</span>
-        </div>
-        <button
-          type="button"
-          onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose}
-          className="flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-          title={isSubmitting ? '取消任务' : '关闭'}
-        >
-          <X size={12} />
-        </button>
+      <div>
+        <ImageToolPreview content={element.content} alt="分镜切割预览" original onImageLoad={setImageSize}>
+          {imageSize && preview?.cells.length ? (
+            <div data-testid="storyboard-split-preview-grid" className="pointer-events-none absolute inset-0" aria-hidden="true">
+              {preview.cells.map((cell, index) => (
+                <div
+                  key={`${cell.row}-${cell.col}`}
+                  className="absolute border border-white/85 shadow-[inset_0_0_0_1px_rgb(15_23_42/22%)]"
+                  style={{
+                    left: `${cell.sourceX / imageSize.width * 100}%`,
+                    top: `${cell.sourceY / imageSize.height * 100}%`,
+                    width: `${cell.width / imageSize.width * 100}%`,
+                    height: `${cell.height / imageSize.height * 100}%`,
+                  }}
+                >
+                  {preview.cells.length <= 9 && (
+                    <span className="absolute left-1 top-1 rounded bg-slate-950/70 px-1 text-[10px] leading-4 tabular-nums text-white">{String(index + 1).padStart(2, '0')}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </ImageToolPreview>
+        {preview?.error && <p role="alert" className="mt-1.5 text-xs text-[var(--canvas-danger-text)]">{preview.error}</p>}
       </div>
 
-      {/* 命名前缀 — inline */}
-      <div className="mt-2.5 flex items-center gap-2 border-b border-slate-100 pb-2">
-        <span className="flex-shrink-0 text-[11px] font-medium text-slate-500">命名前缀</span>
-        <input
-          type="text"
-          value={options.namePrefix || ''}
-          onChange={(e) => updateField('namePrefix', e.target.value)}
-          placeholder="如：镜头A"
-          className="min-w-0 flex-1 text-[12px] font-medium text-slate-800 outline-none placeholder:text-slate-300"
-        />
-      </div>
-
-      {/* 网格参数 — 统一容器 */}
-      <div className="mt-2 divide-y divide-slate-100 rounded-md border border-slate-200/60">
-        <div className="flex divide-x divide-slate-100">
-          <label className="flex-1 px-3 py-2">
-            <div className="text-[11px] font-medium text-slate-500">行数</div>
+      <div className="grid grid-cols-2 gap-2.5">
+        {layoutFields.map(({ key, label }) => (
+          <label key={key} className={styles.field}>
+            <span>{label}</span>
             <input
               type="number"
               min={1}
               max={12}
-              value={options.rows}
-              onChange={(e) => updateField('rows', Number(e.target.value))}
-              className="mt-0.5 w-full bg-transparent text-[13px] font-semibold text-slate-800 outline-none tabular-nums"
+              value={options[key]}
+              onChange={(event) => updateField(key, Number(event.target.value))}
+              onBlur={() => updateField(key, clampInt(options[key], 1, 12))}
+              className={`${imageToolInputClass} tabular-nums`}
             />
           </label>
-          <label className="flex-1 px-3 py-2">
-            <div className="text-[11px] font-medium text-slate-500">列数</div>
-            <input
-              type="number"
-              min={1}
-              max={12}
-              value={options.cols}
-              onChange={(e) => updateField('cols', Number(e.target.value))}
-              className="mt-0.5 w-full bg-transparent text-[13px] font-semibold text-slate-800 outline-none tabular-nums"
-            />
-          </label>
-        </div>
-        <div className="flex divide-x divide-slate-100">
-          <label className="flex-1 px-3 py-2">
-            <div className="text-[11px] font-medium text-slate-500">间距 (px)</div>
-            <input
-              type="number"
-              min={0}
-              max={200}
-              value={options.gap}
-              onChange={(e) => updateField('gap', Number(e.target.value))}
-              className="mt-0.5 w-full bg-transparent text-[13px] font-semibold text-slate-800 outline-none tabular-nums"
-            />
-          </label>
-          <label className="flex-1 px-3 py-2">
-            <div className="text-[11px] font-medium text-slate-500">边距 (px)</div>
-            <input
-              type="number"
-              min={0}
-              max={200}
-              value={options.padding}
-              onChange={(e) => updateField('padding', Number(e.target.value))}
-              className="mt-0.5 w-full bg-transparent text-[13px] font-semibold text-slate-800 outline-none tabular-nums"
-            />
-          </label>
-        </div>
+        ))}
       </div>
 
-      {/* AI 放大 */}
-      <div className="mt-2 rounded-md border border-slate-200/60">
-        <div className="flex items-center justify-between px-3 py-2">
-          <div className="flex items-center gap-1.5">
-            <Sparkles size={12} className="text-slate-500" />
-            <span className="text-[11px] font-medium text-slate-700">AI 放大</span>
-          </div>
+      <ImageToolDisclosure label="间距与边距" summary={`${gap} / ${padding} px`}>
+        <div className="grid grid-cols-2 gap-2.5">
+          {spacingFields.map(({ key, label }) => (
+            <label key={key} className={styles.field}>
+              <span>{label}</span>
+              <input
+                type="number"
+                min={0}
+                max={200}
+                value={options[key]}
+                onChange={(event) => updateField(key, Number(event.target.value))}
+                className={`${imageToolInputClass} tabular-nums`}
+              />
+            </label>
+          ))}
+        </div>
+      </ImageToolDisclosure>
+
+      <ImageToolDisclosure label="输出命名" summary={options.namePrefix?.trim()}>
+        <label className={styles.field}>
+          <span>命名前缀</span>
+          <input type="text" value={options.namePrefix || ''} onChange={(event) => updateField('namePrefix', event.target.value)} placeholder="如：镜头A" className={imageToolInputClass} />
+        </label>
+      </ImageToolDisclosure>
+
+      <section className={styles.disclosure} aria-label="AI 放大">
+        <div className="flex min-h-8 items-center gap-2 px-2.5 py-1">
+          <Sparkles size={13} className="text-[var(--canvas-text-secondary)]" />
+          <span className="flex-1 text-xs font-medium">AI 放大</span>
           <button
             type="button"
-            onClick={() => updateField('upscaleEnabled', !options.upscaleEnabled)}
+            role="switch"
+            aria-checked={!!options.upscaleEnabled}
+            aria-label="AI 放大"
             title={options.upscaleEnabled ? '关闭 AI 放大' : '开启 AI 放大'}
-            aria-label={options.upscaleEnabled ? '关闭 AI 放大' : '开启 AI 放大'}
-            className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-              options.upscaleEnabled ? 'bg-violet-500' : 'bg-slate-300'
-            }`}
-          >
-            <span
-              className={`absolute left-[2px] top-[2px] h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                options.upscaleEnabled ? 'translate-x-4' : 'translate-x-0'
-              }`}
-            />
-          </button>
+            onClick={() => updateField('upscaleEnabled', !options.upscaleEnabled)}
+            className="canvas-settings-switch"
+          />
         </div>
 
         {options.upscaleEnabled && (
-          <div className="space-y-2 border-t border-slate-100 px-3 py-2">
-            {/* API 状态 */}
-            <div className="flex items-center gap-1.5 text-[10px]">
+          <div className={styles.disclosureBody}>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]" aria-live="polite">
               {apiStatus === 'checking' && (
-                <><Loader2 size={10} className="animate-spin text-slate-400" /><span className="text-slate-500">检测服务中...</span></>
+                <><Loader2 size={12} className="animate-spin" /><span>检测服务中…</span></>
               )}
               {apiStatus === 'ok' && (
-                <><Zap size={10} className="text-green-500" /><span className="text-green-700">服务可用{apiGpu ? ` (${apiGpu})` : ''}</span></>
+                <span className="break-all text-[var(--canvas-success-text)]">服务可用{apiGpu ? ` · ${apiGpu}` : ''}</span>
               )}
               {apiStatus === 'fail' && (
-                <><span className="text-red-500">●</span><span className="text-red-600">服务不可用</span>
-                  <button type="button" onClick={checkApi} className="ml-1 text-violet-600 underline hover:text-violet-800">重试</button>
+                <><span className="text-[var(--canvas-danger-text)]">服务不可用</span>
+                  <button type="button" onClick={() => void checkApi()} className="canvas-context-quiet-action">重试</button>
                 </>
               )}
             </div>
 
-            {/* 模型选择 */}
-            <div>
-              <div className="mb-1 text-[11px] font-medium text-slate-500">放大模型</div>
-              <div className="relative">
-                <select
-                  aria-label="放大模型"
-                  value={options.upscaleModel || 'upscayl-standard-4x'}
-                  onChange={(e) => updateField('upscaleModel', e.target.value)}
-                  className="w-full appearance-none rounded border border-slate-200 bg-white py-1 pl-2 pr-7 text-[11px] font-medium text-slate-800 outline-none"
-                >
-                  {UPSCALE_MODELS.map((m) => (
-                    <option key={m.id} value={m.id}>{m.label} ({m.id.replace('-4x', '')})</option>
-                  ))}
-                </select>
-                <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-slate-400" />
-              </div>
-            </div>
-
-            {/* 放大倍率 */}
-            <div>
-              <div className="mb-1 text-[11px] font-medium text-slate-500">放大倍率</div>
-              <div className="inline-flex rounded-md bg-slate-100 p-0.5">
-                {[2, 4].map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => updateField('upscaleScale', s)}
-                    className={`rounded px-3 py-1 text-[11px] font-medium transition-colors ${
-                      (options.upscaleScale || 4) === s
-                        ? 'bg-white text-slate-800 shadow-sm'
-                        : 'text-slate-500 hover:text-slate-700'
-                    }`}
-                  >
-                    {s}x
-                  </button>
+            <label className={styles.field}>
+              <span>放大模型</span>
+              <select
+                aria-label="放大模型"
+                value={options.upscaleModel || 'upscayl-standard-4x'}
+                onChange={(event) => updateField('upscaleModel', event.target.value)}
+                className={imageToolInputClass}
+              >
+                {UPSCALE_MODELS.map((model) => (
+                  <option key={model.id} value={model.id}>{model.label} ({model.id.replace('-4x', '')})</option>
                 ))}
+              </select>
+            </label>
+
+            <div role="group" aria-label="放大倍率" className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-[var(--canvas-text-secondary)]">放大倍率</span>
+              <div className="canvas-segmented-control flex rounded-lg p-0.5">
+                {[2, 4].map((scale) => {
+                  const selected = (options.upscaleScale || 4) === scale;
+                  return (
+                    <button
+                      key={scale}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => updateField('upscaleScale', scale)}
+                      className={`canvas-segmented-option min-h-7 rounded-md px-3 text-xs ${selected ? 'is-active' : ''}`}
+                    >
+                      {scale}×
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
         )}
-      </div>
-
-      {/* 底部操作 */}
-      <div className="mt-3 flex items-center justify-end gap-2">
-        <span className="mr-auto text-[11px] text-slate-500">
-          预计生成 <span className="font-semibold text-slate-700">{Math.max(1, options.rows) * Math.max(1, options.cols)}</span> 张
-          {options.upscaleEnabled && (
-            <span className="ml-1 text-[10px] text-violet-500">+AI {options.upscaleScale || 4}x</span>
-          )}
-        </span>
-        {isSubmitting && submitStatusText && (
-          <span className="text-[11px] text-slate-500">{submitStatusText}</span>
-        )}
-        <button
-          type="button"
-          onClick={isSubmitting && onCancelSubmit ? onCancelSubmit : onClose}
-          className="rounded-md border border-slate-200/60 px-3 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 transition-colors"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          onClick={() => onSubmit(options)}
-          disabled={isSubmitting}
-          className="inline-flex items-center gap-1.5 rounded-md bg-violet-600 px-3 py-1.5 text-[13px] font-medium text-white hover:bg-violet-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60 transition-colors"
-        >
-          {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Scissors size={14} />}
-          <span>{isSubmitting ? '切割中...' : '开始切割'}</span>
-        </button>
-      </div>
-    </div>
-    </>
+      </section>
+    </ImageToolPanel>
   );
 }

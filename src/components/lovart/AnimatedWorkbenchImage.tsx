@@ -32,7 +32,7 @@ export function AnimatedWorkbenchImage({ source, ...props }: WorkbenchImageProps
         forceOriginal: _forceOriginal, deferFinalUpgrade: _deferFinalUpgrade, detailRequestKey: _detailRequestKey,
         animationPlayback = 'preview', animationPriority = 0,
         containerClassName, imageClassName, fit = 'contain', showSurface = true, surfaceMode = 'checker',
-        onLoadStateChange, onLoad, onError, style, alt, ...imgProps
+        onLoadStateChange, onPrimaryImageLoad, onLoad, onError, style, alt, ...imgProps
     } = props;
     const rootRef = useRef<HTMLDivElement>(null);
     const imageRef = useRef<HTMLImageElement>(null);
@@ -122,7 +122,9 @@ export function AnimatedWorkbenchImage({ source, ...props }: WorkbenchImageProps
                 style={style} onLoad={event => {
                     if (!validUrls) return;
                     onLoadStateChangeRef.current?.('ready');
-                    if (rootRef.current?.dataset.gifPlaying === 'true') onLoad?.(event);
+                    const playing = rootRef.current?.dataset.gifPlaying === 'true';
+                    if (event.currentTarget.currentSrc !== EMPTY_POSTER) onPrimaryImageLoad?.(event.currentTarget, playing);
+                    if (playing) onLoad?.(event);
                 }}
                 onError={event => { onLoadStateChangeRef.current?.('error'); onError?.(event); }} />
             <span className="pointer-events-none absolute bottom-2 right-2 z-20 rounded bg-slate-950/55 px-1.5 py-0.5 text-[10px] font-medium text-white">GIF</span>

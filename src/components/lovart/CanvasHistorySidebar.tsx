@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, Clock3, LocateFixed, MapPin } from 'lucide-react';
-import { PanelShell, PanelBadge } from './PanelShell';
+import { PanelShell, PanelBadge, type PanelComparison } from './PanelShell';
 
 type HistorySummary = {
     lastAction: string;
@@ -47,6 +47,7 @@ interface CanvasHistorySidebarProps {
     onTogglePinnedChunk: (chunkId: string) => void;
     onLocateChunk?: (chunkId: string) => void;
     onClose?: () => void;
+    comparison?: PanelComparison;
 }
 
 function toChunkTestId(chunkId: string) {
@@ -61,144 +62,103 @@ export function CanvasHistorySidebar({
     onTogglePinnedChunk,
     onLocateChunk,
     onClose,
+    comparison,
 }: CanvasHistorySidebarProps) {
     const pinnedCount = chunks.filter((chunk) => chunk.isPinned).length;
-    const [chunksExpanded, setChunksExpanded] = useState(true);
+    const [chunksExpanded, setChunksExpanded] = useState(false);
+    const isHydrating = residency.phase === 'hydrating';
 
     return (
         <PanelShell
             data-testid="history-sidebar"
             icon={<Clock3 size={12} />}
             title="历史"
-            badge={
-                <>
-                    <PanelBadge>{summary.patchCount} 步</PanelBadge>
-                    {residency.phase !== 'idle' && (
-                        <span className={`inline-flex h-2 w-2 rounded-full ${residency.phase === 'hydrating' ? 'bg-sky-500 animate-pulse' : 'bg-amber-500 animate-pulse'}`} />
-                    )}
-                </>
-            }
+            badge={<PanelBadge>{summary.patchCount} 步</PanelBadge>}
             onClose={onClose}
+            comparison={comparison}
         >
-            {/* Stats - compact subtitle */}
-            <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-1.5 text-[10px] text-slate-400">
-                <span>指针 <span className="font-semibold text-slate-600">{Math.max(summary.currentIndex + 1, 0)}/{summary.patchCount}</span></span>
-                <span className="h-2.5 w-px bg-slate-200" />
-                <span>驻留 <span className="font-semibold text-slate-600">{residency.residentChunkCount} 块 · {residency.residentElementCount} 项</span></span>
-                {residency.unloadedChunkCount > 0 && (
-                    <>
-                        <span className="h-2.5 w-px bg-slate-200" />
-                        <span>卸载 <span className="font-semibold text-slate-600">{residency.unloadedChunkCount}</span></span>
-                    </>
-                )}
+            <div className="canvas-dock-controls flex items-center justify-between gap-2 text-[12px] text-[var(--canvas-text-secondary)]">
+                <span>当前步 <strong className="tabular-nums text-[var(--canvas-text-primary)]">{Math.max(summary.currentIndex + 1, 0)} / {summary.patchCount}</strong></span>
+                <span>{summary.canUndo ? '可撤销' : '起点'} · {summary.canRedo ? '可重做' : '最新'}</span>
             </div>
 
-            <div className="panel-scroll flex-1 overflow-y-auto">
-                {/* Runtime status - inline */}
+            <div className="canvas-dock-list">
                 {residency.phase !== 'idle' && (
-                    <div className="flex items-center gap-1.5 border-b border-slate-100 px-3 py-1.5 text-[11px]">
-                        <span className={`inline-flex h-1.5 w-1.5 rounded-full ${residency.phase === 'hydrating' ? 'bg-sky-500 animate-pulse' : 'bg-amber-500 animate-pulse'}`} />
-                        <span className="font-medium text-slate-600">{residency.phase === 'hydrating' ? '回填中' : '释放中'}</span>
-                        <span className="truncate text-slate-400">
-                            {residency.phase === 'hydrating' ? residency.lastActivatedChunkLabel : residency.lastReleasedChunkLabel}
-                        </span>
+                    <div role="status" className="flex items-center gap-1.5 border-b border-[var(--divider)] px-2 py-1.5 text-[12px] text-[var(--canvas-text-secondary)]">
+                        <span className={'size-1.5 shrink-0 animate-pulse rounded-full ' + (isHydrating ? 'bg-sky-500' : 'bg-amber-500')} />
+                        <span className="shrink-0 font-medium">{isHydrating ? '回填中' : '释放中'}</span>
+                        <span className="truncate">{isHydrating ? residency.lastActivatedChunkLabel : residency.lastReleasedChunkLabel}</span>
                     </div>
                 )}
 
-                {/* Timeline */}
-                <section className="border-b border-slate-100 px-3 py-2" data-testid="history-sidebar-timeline">
-                    <div className="mb-1.5 flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-slate-700">增量记录</span>
-                        <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                            <span className={summary.canUndo ? 'font-medium text-slate-600' : ''}>{summary.canUndo ? '可撤销' : '起点'}</span>
-                            <span className="text-slate-300">/</span>
-                            <span className={summary.canRedo ? 'font-medium text-slate-600' : ''}>{summary.canRedo ? '可重做' : '最新'}</span>
+                <section className="py-1" aria-label="操作记录" data-testid="history-sidebar-timeline">
+                    {timeline.length === 0 ? (
+                        <p className="canvas-dock-empty">暂无操作记录</p>
+                    ) : timeline.map((entry) => (
+                        <div
+                            key={entry.id}
+                            aria-current={entry.active ? 'step' : undefined}
+                            className={'flex min-h-8 items-center justify-between gap-2 rounded-lg px-2 ' + (entry.active ? 'bg-[var(--canvas-hover-strong)]' : 'hover:bg-[var(--canvas-hover)]')}
+                        >
+                            <span className="truncate text-[12px] font-medium">{entry.label}</span>
+                            <span className="shrink-0 text-[11px] tabular-nums text-[var(--canvas-text-secondary)]">
+                                {new Date(entry.timestamp).toLocaleTimeString('zh-CN', { hour12: false })}
+                            </span>
                         </div>
-                    </div>
-                    <div className="space-y-px">
-                        {timeline.length === 0 ? (
-                            <div className="py-3 text-center text-[11px] text-slate-400">暂无记录</div>
-                        ) : timeline.map((entry) => (
-                            <div
-                                key={entry.id}
-                                className={`flex items-center justify-between rounded-md px-2 py-1.5 transition-colors ${
-                                    entry.active
-                                        ? 'border-l-2 border-blue-500 bg-blue-50/80'
-                                        : 'hover:bg-slate-50'
-                                }`}
-                            >
-                                <span className={`truncate text-[12px] font-medium ${entry.active ? 'text-blue-700' : 'text-slate-700'}`}>{entry.label}</span>
-                                <span className={`ml-2 flex-shrink-0 text-[10px] tabular-nums ${entry.active ? 'text-blue-500' : 'text-slate-400'}`}>
-                                    {new Date(entry.timestamp).toLocaleTimeString('zh-CN', { hour12: false })}
-                                </span>
-                            </div>
-                        ))}
-                    </div>
+                    ))}
                 </section>
 
-                {/* Chunks - collapsible */}
-                <section className="px-3 py-2" data-testid="history-sidebar-chunks">
+                <section className="border-t border-[var(--divider)] py-1" data-testid="history-sidebar-chunks">
                     <button
                         type="button"
-                        onClick={() => setChunksExpanded((prev) => !prev)}
-                        className="mb-1.5 flex w-full items-center justify-between"
+                        onClick={() => setChunksExpanded((previous) => !previous)}
+                        aria-expanded={chunksExpanded}
+                        className="canvas-dock-control canvas-dock-disclosure w-full"
                     >
-                        <div className="flex items-center gap-1">
-                            {chunksExpanded ? <ChevronDown size={12} className="text-slate-400" /> : <ChevronRight size={12} className="text-slate-400" />}
-                            <span className="text-[11px] font-semibold text-slate-700">分块管理</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                            {pinnedCount > 0 && (
-                                <span className="rounded bg-slate-100 px-1 py-px text-[10px] font-semibold text-slate-500">{pinnedCount} 固定</span>
-                            )}
-                            <span className="rounded bg-slate-100 px-1 py-px text-[10px] text-slate-400">{chunks.length}</span>
-                        </div>
+                        <span className="flex shrink-0 items-center gap-1 font-medium">
+                            {chunksExpanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                            分块管理
+                        </span>
+                        <span className="truncate text-[11px] tabular-nums">
+                            {residency.residentChunkCount} 块驻留 · {residency.residentElementCount} 项
+                        </span>
                     </button>
                     {chunksExpanded && (
-                        <div className="space-y-0.5">
+                        <div>
+                            <p className="px-2 py-1 text-[11px] text-[var(--canvas-text-secondary)]">
+                                共 {chunks.length} 块
+                                {pinnedCount > 0 && ' · ' + pinnedCount + ' 块固定'}
+                                {residency.unloadedChunkCount > 0 && ' · ' + residency.unloadedChunkCount + ' 块已卸载'}
+                            </p>
                             {chunks.length === 0 ? (
-                                <div className="py-3 text-center text-[11px] text-slate-400">暂无分块</div>
+                                <p className="canvas-dock-empty">暂无分块</p>
                             ) : chunks.map((chunk) => (
-                                <div
-                                    key={chunk.id}
-                                    className="group flex items-center justify-between rounded-md px-2 py-1.5 transition-colors hover:bg-slate-50"
-                                >
+                                <div key={chunk.id} className="flex min-h-9 items-center justify-between gap-2 rounded-lg px-2 hover:bg-[var(--canvas-hover)]">
                                     <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-1.5">
-                                            <span className={`inline-flex h-1.5 w-1.5 flex-shrink-0 rounded-full ${
-                                                chunk.isActive ? 'bg-emerald-500' : chunk.isResident ? 'bg-sky-400' : 'bg-slate-300'
-                                            }`} />
-                                            <span className="truncate text-[12px] font-medium text-slate-700">{chunk.label}</span>
-                                            <span className="text-[10px] text-slate-400">{chunk.elementCount}</span>
+                                        <div className="flex items-center gap-1.5 text-[12px]">
+                                            <span className="truncate font-medium">{chunk.label}</span>
+                                            <span className="shrink-0 tabular-nums text-[var(--canvas-text-secondary)]">{chunk.elementCount}</span>
                                         </div>
-                                        <div className="flex items-center gap-1.5 pl-3 text-[10px] text-slate-400">
-                                            {chunk.isActive && <span className="font-medium text-emerald-600">激活</span>}
-                                            {chunk.isPinned && <span className="font-medium text-blue-600">固定</span>}
+                                        <div className="flex gap-1.5 text-[11px] text-[var(--canvas-text-secondary)]">
+                                            {chunk.isActive && <span className="text-[var(--canvas-success-text)]">激活</span>}
+                                            {chunk.isPinned && <span>固定</span>}
                                             {!chunk.isResident && <span>已卸载</span>}
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-0.5">
                                         <button
                                             type="button"
-                                            data-testid={`history-sidebar-pin-${toChunkTestId(chunk.id)}`}
+                                            data-testid={'history-sidebar-pin-' + toChunkTestId(chunk.id)}
                                             title={chunk.isPinned ? '取消固定' : '固定激活该分块'}
+                                            aria-pressed={chunk.isPinned}
                                             onClick={() => onTogglePinnedChunk(chunk.id)}
-                                            className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
-                                                chunk.isPinned
-                                                    ? 'bg-blue-500 text-white hover:bg-blue-600'
-                                                    : 'text-slate-400 opacity-0 group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-600'
-                                            }`}
+                                            className="canvas-dock-icon-button"
                                         >
-                                            <MapPin size={12} />
+                                            <MapPin size={13} aria-hidden="true" />
                                         </button>
                                         {onLocateChunk && chunk.topFrameId && (
-                                            <button
-                                                type="button"
-                                                title="定位"
-                                                onClick={() => onLocateChunk(chunk.id)}
-                                                className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 opacity-0 transition-colors group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-600"
-                                            >
-                                                <LocateFixed size={12} />
+                                            <button type="button" title="定位" onClick={() => onLocateChunk(chunk.id)} className="canvas-dock-icon-button">
+                                                <LocateFixed size={13} aria-hidden="true" />
                                             </button>
                                         )}
                                     </div>

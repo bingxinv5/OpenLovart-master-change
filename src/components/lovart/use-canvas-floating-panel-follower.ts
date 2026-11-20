@@ -6,6 +6,8 @@ import type { CanvasElement } from './canvas-types';
 import {
     resolveFloatingPanelScreenPosition,
     type CanvasVisualViewport,
+    type FloatingPanelScreenPosition,
+    type FloatingPanelSidePlacement,
 } from './floating-panel-position';
 
 type FloatingPanelAnchorElement = Pick<CanvasElement, 'type' | 'x' | 'y' | 'width' | 'height'>;
@@ -26,6 +28,9 @@ export function useCanvasFloatingPanelFollower({
     margin = 16,
     marginLeft = margin,
     marginTop = margin,
+    sidePlacement,
+    avoidPanelSelector,
+    onPlacementChange,
 }: {
     panelRef: RefObject<HTMLDivElement | null>;
     anchorElement: FloatingPanelAnchorElement | null | undefined;
@@ -36,8 +41,11 @@ export function useCanvasFloatingPanelFollower({
     gap?: number;
     aboveGap?: number;
     margin?: number;
-    marginLeft?: number;
+    marginLeft?: number | ((viewportWidth: number) => number);
     marginTop?: number;
+    sidePlacement?: FloatingPanelSidePlacement;
+    avoidPanelSelector?: string;
+    onPlacementChange?: (placement: FloatingPanelScreenPosition['placement']) => void;
 }) {
     useLayoutEffect(() => {
         const panel = panelRef.current;
@@ -63,6 +71,17 @@ export function useCanvasFloatingPanelFollower({
         let geometryVersion = 0;
         let appliedKey = '';
         let canvasRoot: HTMLElement | null = null;
+        const panelParent = panel.parentElement;
+        let avoidedPanel: HTMLElement | null = null;
+
+        const clearPosition = () => {
+            panel.style.removeProperty('left');
+            panel.style.removeProperty('top');
+            panel.style.removeProperty('transform');
+            panel.style.removeProperty('transform-origin');
+            delete panel.dataset.floatingPanelX;
+            delete panel.dataset.floatingPanelY;
+        };
 
         const measureGeometry = () => {
             canvasRoot = document.querySelector<HTMLElement>('[data-testid="canvas-area"]');
@@ -81,12 +100,31 @@ export function useCanvasFloatingPanelFollower({
         };
 
         const applyPosition = () => {
+            const candidate = avoidPanelSelector
+                ? panelParent?.querySelector<HTMLElement>(avoidPanelSelector) ?? null
+                : null;
+            if (candidate !== avoidedPanel) {
+                if (avoidedPanel) resizeObserver?.unobserve(avoidedPanel);
+                avoidedPanel = candidate;
+                nearbyPanelsObserver?.disconnect();
+                if (panelParent) nearbyPanelsObserver?.observe(panelParent, { childList: true });
+                if (avoidedPanel) {
+                    resizeObserver?.observe(avoidedPanel);
+                    nearbyPanelsObserver?.observe(avoidedPanel, { attributes: true, attributeFilter: ['style'] });
+                }
+            }
+            const panelBounds = avoidedPanel?.getBoundingClientRect();
+            const canvasBounds = panelBounds && canvasRoot?.getBoundingClientRect();
+            const avoidBounds = panelBounds && canvasBounds && panelBounds.width > 0 && panelBounds.height > 0
+                ? { x: panelBounds.left - canvasBounds.left, y: panelBounds.top - canvasBounds.top, width: panelBounds.width, height: panelBounds.height }
+                : undefined;
             const viewport = visualViewportRef.current;
             const key = [
                 viewport.scale,
                 viewport.pan.x,
                 viewport.pan.y,
                 geometryVersion,
+                avoidBounds?.x, avoidBounds?.y, avoidBounds?.width, avoidBounds?.height,
             ].join(':');
             if (key !== appliedKey) {
                 appliedKey = key;
@@ -101,18 +139,28 @@ export function useCanvasFloatingPanelFollower({
                     gap,
                     aboveGap,
                     margin,
-                    marginLeft,
+                    marginLeft: typeof marginLeft === 'function' ? marginLeft(viewportWidth) : marginLeft,
                     marginTop,
+                    sidePlacement,
+                    avoidBounds,
                 });
-                const left = roundPanelPosition(position.left + originLeft);
-                const top = roundPanelPosition(position.top + originTop);
-                panel.style.left = '0px';
-                panel.style.top = '0px';
-                panel.style.transformOrigin = 'top left';
-                panel.style.transform = `translate3d(${left}px, ${top}px, 0) scale(${panelScale})`;
-                panel.dataset.floatingPanelPlacement = position.placement;
-                panel.dataset.floatingPanelX = String(left);
-                panel.dataset.floatingPanelY = String(top);
+                const previousPlacement = panel.dataset.floatingPanelPlacement;
+                if (position.placement === 'dock') {
+                    if (previousPlacement !== 'dock') clearPosition();
+                } else {
+                    const left = roundPanelPosition(position.left + originLeft);
+                    const top = roundPanelPosition(position.top + originTop);
+                    panel.style.left = '0px';
+                    panel.style.top = '0px';
+                    panel.style.transformOrigin = 'top left';
+                    panel.style.transform = `translate3d(${left}px, ${top}px, 0) scale(${panelScale})`;
+                    panel.dataset.floatingPanelX = String(left);
+                    panel.dataset.floatingPanelY = String(top);
+                }
+                if (previousPlacement !== position.placement) {
+                    panel.dataset.floatingPanelPlacement = position.placement;
+                    onPlacementChange?.(position.placement);
+                }
             }
         };
 
@@ -124,16 +172,20 @@ export function useCanvasFloatingPanelFollower({
             });
         };
 
-        measureGeometry();
-        panel.style.willChange = 'transform';
-        applyPosition();
-
         const resizeObserver = typeof ResizeObserver === 'undefined'
             ? null
             : new ResizeObserver(() => {
                 measureGeometry();
                 schedulePosition();
             });
+        const nearbyPanelsObserver = avoidPanelSelector && typeof MutationObserver !== 'undefined'
+            ? new MutationObserver(schedulePosition)
+            : null;
+        if (panelParent) nearbyPanelsObserver?.observe(panelParent, { childList: true });
+        measureGeometry();
+        panel.style.willChange = 'transform';
+        applyPosition();
+
         resizeObserver?.observe(panel);
         if (canvasRoot) resizeObserver?.observe(canvasRoot);
         const viewportObserver = canvasRoot && typeof MutationObserver !== 'undefined'
@@ -153,18 +205,15 @@ export function useCanvasFloatingPanelFollower({
             if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
             resizeObserver?.disconnect();
             viewportObserver?.disconnect();
+            nearbyPanelsObserver?.disconnect();
             window.removeEventListener('resize', handleWindowResize);
-            panel.style.removeProperty('left');
-            panel.style.removeProperty('top');
-            panel.style.removeProperty('transform');
-            panel.style.removeProperty('transform-origin');
+            clearPosition();
             panel.style.removeProperty('will-change');
             delete panel.dataset.floatingPanelPlacement;
-            delete panel.dataset.floatingPanelX;
-            delete panel.dataset.floatingPanelY;
         };
     }, [
         anchorElement,
+        avoidPanelSelector,
         enabled,
         fallbackPanelWidth,
         gap,
@@ -172,8 +221,10 @@ export function useCanvasFloatingPanelFollower({
         margin,
         marginLeft,
         marginTop,
+        onPlacementChange,
         panelRef,
         panelScale,
+        sidePlacement,
         visualViewportRef,
     ]);
 }

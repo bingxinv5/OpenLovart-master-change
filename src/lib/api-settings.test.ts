@@ -156,6 +156,12 @@ describe('api-settings feature providers', () => {
     expect(apiSettingsHeaders('video')['x-ai-provider']).toBe('laomandi');
   });
 
+  it('retains an explicitly saved default gateway for video without browser credentials', () => {
+    saveApiSettings({ featureSettings: { video: { providerId: 'bltcy', baseUrl: '', apiKey: '' } } });
+    expect(getApiSettings().featureProviders.video).toBe('bltcy');
+    expect(apiSettingsHeaders('video')['x-ai-provider']).toBe('bltcy');
+  });
+
   it('keeps a saved video provider when it has custom credentials', () => {
     localStorage.setItem('lovart_ai_feature_providers', JSON.stringify({
       chat: 'magicapi',

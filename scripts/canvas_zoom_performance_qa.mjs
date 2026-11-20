@@ -210,20 +210,36 @@ async function verifyOneNotchAndOrdinaryPan(page, canvas) {
   if (!box) throw new Error('Canvas bounding box is unavailable');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   const beforeZoom = await readCanvasState(canvas);
+  const readDetailVisibility = () => canvas.evaluate((node) => {
+    const detail = node.querySelector('.canvas-detailed-layer [data-element-id]');
+    return detail?.checkVisibility({ visibilityProperty: true }) ?? false;
+  });
+  const waitForDetailedView = () => page.waitForFunction(
+    () => document.querySelector('[data-testid="canvas-area"]')?.getAttribute('data-zoom-render-mode') === 'detailed',
+    undefined,
+    { timeout: 1000 },
+  );
+  await waitForDetailedView();
+  const detailVisibleBeforeZoom = await readDetailVisibility();
   await emitCtrlWheel(page, 120);
   const activeObserved = await page.waitForFunction(
     () => document.querySelector('[data-testid="canvas-area"]')?.getAttribute('data-is-zooming') === 'true',
     undefined,
     { timeout: 1000 },
   ).then(() => true).catch(() => false);
+  const overviewHidesDetail = await canvas.getAttribute('data-zoom-render-mode') === 'overview'
+    && !await readDetailVisibility();
   await waitForZoomEnd(page);
   const afterZoom = await readCanvasState(canvas);
+  await waitForDetailedView();
+  const detailRestored = await readDetailVisibility();
   const beforePan = afterZoom;
   await page.mouse.wheel(0, 80);
   await page.waitForTimeout(50);
   const afterPan = await readCanvasState(canvas);
   return {
     ctrlActiveObserved: activeObserved,
+    detailVisibilityRestored: detailVisibleBeforeZoom && overviewHidesDetail && detailRestored,
     oneNotchFactor: round(afterZoom.scale / beforeZoom.scale, 4),
     zoomCommitCount: afterZoom.commitCount - beforeZoom.commitCount,
     ordinaryWheelScaleUnchanged: Math.abs(afterPan.scale - beforePan.scale) <= 0.0001,
@@ -300,6 +316,7 @@ try {
 
   const measuredTransitions = report.modes.flatMap((mode) => mode.scaleRows.flatMap((row) => row.samples));
   report.passed = report.functional.ctrlActiveObserved
+    && report.functional.detailVisibilityRestored
     && Math.abs(report.functional.oneNotchFactor - 0.9) <= 0.005
     && report.functional.zoomCommitCount <= 2
     && report.functional.ordinaryWheelScaleUnchanged

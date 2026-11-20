@@ -40,27 +40,28 @@ async function openImageGenerator(page) {
 }
 
 async function switchToGptImage2(page) {
-  const modelButton = page.getByRole('button', {
-    name: /gemini-3\.1-flash-image-preview|nano-banana-2|gpt-image-2|grok-4\.2-image|doubao-seedream-5-0-260128/,
-  }).last();
+  const modelButton = page.getByTestId('image-generator-model-button');
   await modelButton.click();
-  await page.locator('text=gpt-image-2').last().click();
+  await page.getByLabel('生图平台').selectOption('bltcy');
+  if (!await page.getByLabel('生图平台').isVisible()) await modelButton.click();
+  await page.getByRole('button', { name: 'gpt-image-2', exact: true }).last().click();
   await page.getByRole('button', { name: /gpt-image-2/ }).last().waitFor({ state: 'visible', timeout: 10000 });
 }
 
 async function attachReferenceImage(page) {
   const input = page.locator('input[aria-label="上传参考图片"]').last();
   await input.setInputFiles(fixtureImageUpload);
-  await page.locator('img[alt="参考图 1"]').first().waitFor({ state: 'attached', timeout: 15000 });
+  await page.locator('[data-testid="image-generator-reference-count"][data-reference-count="1"]').waitFor();
 }
 
 async function insertMentionPrompt(page) {
   const promptInput = page.getByRole('textbox', { name: '描述你想要生成的图片' }).last();
   await promptInput.fill('@');
   await page.getByText('可引用的参考图', { exact: true }).waitFor({ state: 'visible', timeout: 10000 });
-  await page.getByRole('button', { name: /@参考图1/ }).click();
-  await promptInput.type(' 生成极简海报');
-  return promptInput.inputValue();
+  await promptInput.press('Enter');
+  await promptInput.locator('[data-prompt-mention-token="@图1"]').waitFor();
+  await page.keyboard.insertText(' 生成极简海报');
+  return promptInput.textContent();
 }
 
 async function runInterceptedCheck(page) {
@@ -80,7 +81,7 @@ async function runInterceptedCheck(page) {
   });
 
   await page.getByRole('button', { name: '生成' }).last().click();
-  await page.waitForFunction(() => document.body.innerText.includes('图片生成完成'), { timeout: 15000 });
+  await page.waitForFunction(() => document.body.innerText.includes('图片生成完成'), undefined, { timeout: 15000 });
 
   assert(capturedBody, '未捕获到 /api/generate-image 请求');
   assert(capturedBody.model === 'gpt-image-2', `模型不匹配: ${capturedBody.model}`);
@@ -112,7 +113,7 @@ try {
   record('上传参考图', true);
 
   const promptValue = await insertMentionPrompt(page);
-  assert(promptValue.includes('@参考图1'), `输入框未插入 @参考图1: ${promptValue}`);
+  assert(promptValue.includes('生成极简海报'), `输入框缺少补充文本: ${promptValue}`);
   record('插入 @参考图 token', true, promptValue);
 
   await runInterceptedCheck(page);

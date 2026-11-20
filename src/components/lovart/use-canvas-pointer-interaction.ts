@@ -18,6 +18,7 @@ import { createSelectionBox, getSelectionBoxScreenRect, resolveSelectionBoxSelec
 import { getDragDescendantIds, resolveDragFrameAdoptions } from './canvas-drag-adoption';
 import { calculateResizeBounds } from './canvas-resize-state';
 import { useCanvasPanController } from './use-canvas-pan-controller';
+import type { CanvasDetailWindow } from './use-canvas-zoom-detail-restore';
 import { resolveCanvasMouseDownIntent } from './canvas-pan-session';
 import { CANVAS_ZOOM_OVERVIEW_ELEMENT_THRESHOLD, type CanvasZoomViewport } from './canvas-zoom-session';
 import { collectDragInitialPositions, createFrameElementFromDrawBox, createMarkElementAtPoint, createPathElementFromPoints, getDragSelectionAnchor } from './canvas-pointer-element-factories';
@@ -95,6 +96,11 @@ export interface UseCanvasPointerInteractionParams {
 }
 
 export interface UseCanvasPointerInteractionReturn {
+    detailPan: { x: number; y: number };
+    detailScale: number;
+    detailWindow: CanvasDetailWindow | null;
+    revealZoomDetail: () => void;
+    finishDetailRestore: () => void;
     // Interaction states (needed for JSX / derived computations in CanvasArea)
     isDragging: boolean;
     isResizing: boolean;
@@ -117,6 +123,7 @@ export interface UseCanvasPointerInteractionReturn {
     commitViewportChange: (nextViewport: { scale: number; pan: { x: number; y: number } }) => void;
     finishZoomSession: (commit?: boolean) => void;
     getVisualPan: () => { x: number; y: number };
+    toCanvasPoint: (clientX: number, clientY: number, rect?: DOMRect) => { x: number; y: number };
     queueWheelZoom: (input: {
         deltaY: number;
         deltaMode: number;
@@ -240,9 +247,13 @@ export function useCanvasPointerInteraction(
     const handleMouseDownRef = useRef<typeof handleMouseDown>(() => { /* init */ });
     const handleResizeStartRef = useRef<typeof handleResizeStart>(() => { /* init */ });
     const processMouseMoveRef = useRef<typeof processMouseMove>(() => { /* init */ });
-    const handleMouseUpRef = useRef<() => void>(() => { /* init */ });
+    const handleMouseUpRef = useRef<(event?: MouseEvent) => void>(() => { /* init */ });
 
     const {
+        detailPan,
+        detailScale,
+        detailWindow, revealZoomDetail, finishDetailRestore,
+        beginPanDetail,
         cancelInertia,
         commitPanChange,
         commitScaleChange,
@@ -264,6 +275,7 @@ export function useCanvasPointerInteraction(
         outerRef,
         visualViewportRef,
         interactionActiveRef: isPanningRef,
+        visibleElementsRef,
         preferZoomOverview: overviewElementCount >= CANVAS_ZOOM_OVERVIEW_ELEMENT_THRESHOLD,
         zoomOverviewElementCount: overviewElementCount,
         onInertiaActiveChange: setIsPanInertiaActive,
@@ -273,11 +285,11 @@ export function useCanvasPointerInteraction(
 
     // ── Canvas coordinate conversion ───────────────────────────────────────────
 
-    const toCanvasPoint = useCallback((clientX: number, clientY: number) => {
+    const toCanvasPoint = useCallback((clientX: number, clientY: number, rect = outerRef.current?.getBoundingClientRect()) => {
         return clientPointToCanvas({
             clientX,
             clientY,
-            rect: outerRef.current?.getBoundingClientRect(),
+            rect,
             pan: getVisualPan(),
             scale: getVisualScale(),
         });
@@ -406,6 +418,7 @@ export function useCanvasPointerInteraction(
         if (mouseDownIntent === 'pan') {
             e.preventDefault();
             const visualPan = getVisualPan();
+            beginPanDetail();
             setIsPanning(true);
             dragStartRef.current = {
                 x: e.clientX,
@@ -722,7 +735,7 @@ export function useCanvasPointerInteraction(
 
     // ── Core mouse up ──────────────────────────────────────────────────────────
 
-    function handleMouseUp() {
+    function handleMouseUp(event?: MouseEvent) {
         const wasPanning = isPanningRef.current;
         flushPendingPanChange();
 
@@ -808,7 +821,8 @@ export function useCanvasPointerInteraction(
 
         // Launch inertia momentum if was panning
         if (wasPanning) {
-            startInertiaFromVelocityPoints();
+            const rect = outerRef.current?.getBoundingClientRect();
+            startInertiaFromVelocityPoints(event && rect ? { x: event.clientX - rect.left, y: event.clientY - rect.top } : undefined);
         }
 
         setIsDragging(false);
@@ -875,8 +889,8 @@ export function useCanvasPointerInteraction(
     // ── Global event listeners ─────────────────────────────────────────────────
 
     useEffect(() => {
-        const handleGlobalMouseUp = () => {
-            handleMouseUpRef.current();
+        const handleGlobalMouseUp = (event: MouseEvent) => {
+            handleMouseUpRef.current(event);
         };
 
         const handleGlobalPointerCancel = (event: PointerEvent) => {
@@ -924,6 +938,9 @@ export function useCanvasPointerInteraction(
     // ── Return ─────────────────────────────────────────────────────────────────
 
     return {
+        detailPan,
+        detailScale,
+        detailWindow, revealZoomDetail, finishDetailRestore,
         isDragging,
         isResizing,
         resizingElementId,
@@ -944,6 +961,7 @@ export function useCanvasPointerInteraction(
         commitViewportChange,
         finishZoomSession,
         getVisualPan,
+        toCanvasPoint,
         queueWheelZoom,
         handleMouseDown,
         handleMouseDownStable,

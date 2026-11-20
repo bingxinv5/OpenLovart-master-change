@@ -29,29 +29,32 @@ interface UseCanvasCommandActionsOptions {
     handleOpenStoryboardPlanner: () => void;
 }
 
-export function useCanvasCommandActions({
-    activeTool,
-    setActiveTool,
-    saveProject,
-    showLayers,
-    showHistory,
-    showMedia,
-    showChat,
-    toggleLayers,
-    toggleHistory,
-    toggleMedia,
-    toggleChat,
-    handleFitToScreen,
-    handleZoomIn,
-    handleZoomOut,
-    historySummary,
-    undo,
-    redo,
-    handleAddText,
-    handleOpenImageGenerator,
-    handleOpenVideoGenerator,
-    handleOpenStoryboardPlanner,
-}: UseCanvasCommandActionsOptions) {
+export function useCanvasCommandActions(options?: UseCanvasCommandActionsOptions) {
+    const {
+        activeTool,
+        setActiveTool,
+        saveProject,
+        showLayers,
+        showHistory,
+        showMedia,
+        showChat,
+        toggleLayers,
+        toggleHistory,
+        toggleMedia,
+        toggleChat,
+        handleFitToScreen,
+        handleZoomIn,
+        handleZoomOut,
+        historySummary,
+        undo,
+        redo,
+        handleAddText,
+        handleOpenImageGenerator,
+        handleOpenVideoGenerator,
+        handleOpenStoryboardPlanner,
+    } = options ?? {};
+    const { canUndo, canRedo, lastAction } = historySummary ?? {};
+
     return useMemo<CanvasCommandAction[]>(() => [
         {
             id: 'save-project',
@@ -60,7 +63,7 @@ export function useCanvasCommandActions({
             shortcut: 'Ctrl+S',
             section: '工作台',
             keywords: ['保存', 'save', 'project'],
-            perform: () => { void saveProject(); },
+            perform: saveProject ? () => { void saveProject(); } : undefined,
         },
         {
             id: 'open-layers',
@@ -128,21 +131,21 @@ export function useCanvasCommandActions({
         {
             id: 'undo',
             label: '撤销上一步',
-            description: historySummary.canUndo ? `最近动作：${historySummary.lastAction}` : '当前没有可撤销记录。',
+            description: canUndo === false ? '当前没有可撤销记录。' : lastAction ? `最近动作 ${lastAction}` : '撤销最近一次画布操作。',
             shortcut: 'Ctrl+Z',
             section: '编辑',
             keywords: ['undo', '撤销'],
-            active: historySummary.canUndo,
+            active: canUndo,
             perform: undo,
         },
         {
             id: 'redo',
             label: '重做下一步',
-            description: historySummary.canRedo ? '恢复刚刚撤销的动作。' : '当前已经是最新状态。',
+            description: canRedo === false ? '当前已经是最新状态。' : '恢复刚刚撤销的动作。',
             shortcut: 'Ctrl+Shift+Z',
             section: '编辑',
             keywords: ['redo', '重做'],
-            active: historySummary.canRedo,
+            active: canRedo,
             perform: redo,
         },
         {
@@ -153,7 +156,7 @@ export function useCanvasCommandActions({
             section: '工具',
             keywords: ['select', '选择'],
             active: activeTool === 'select',
-            perform: () => setActiveTool('select'),
+            perform: setActiveTool ? () => setActiveTool('select') : undefined,
         },
         {
             id: 'set-hand-tool',
@@ -163,7 +166,7 @@ export function useCanvasCommandActions({
             section: '工具',
             keywords: ['hand', 'pan', '拖动'],
             active: activeTool === 'hand',
-            perform: () => setActiveTool('hand'),
+            perform: setActiveTool ? () => setActiveTool('hand') : undefined,
         },
         {
             id: 'set-mark-tool',
@@ -173,7 +176,7 @@ export function useCanvasCommandActions({
             section: '工具',
             keywords: ['mark', '标记'],
             active: activeTool === 'mark',
-            perform: () => setActiveTool('mark'),
+            perform: setActiveTool ? () => setActiveTool('mark') : undefined,
         },
         {
             id: 'set-frame-tool',
@@ -183,7 +186,7 @@ export function useCanvasCommandActions({
             section: '工具',
             keywords: ['frame', '画板'],
             active: activeTool === 'frame',
-            perform: () => setActiveTool('frame'),
+            perform: setActiveTool ? () => setActiveTool('frame') : undefined,
         },
         {
             id: 'set-draw-tool',
@@ -193,7 +196,7 @@ export function useCanvasCommandActions({
             section: '工具',
             keywords: ['draw', '画笔'],
             active: activeTool === 'draw',
-            perform: () => setActiveTool('draw'),
+            perform: setActiveTool ? () => setActiveTool('draw') : undefined,
         },
         {
             id: 'add-text',
@@ -231,6 +234,8 @@ export function useCanvasCommandActions({
         },
     ], [
         activeTool,
+        canRedo,
+        canUndo,
         handleAddText,
         handleFitToScreen,
         handleOpenImageGenerator,
@@ -238,9 +243,7 @@ export function useCanvasCommandActions({
         handleOpenVideoGenerator,
         handleZoomIn,
         handleZoomOut,
-        historySummary.canRedo,
-        historySummary.canUndo,
-        historySummary.lastAction,
+        lastAction,
         redo,
         saveProject,
         showChat,

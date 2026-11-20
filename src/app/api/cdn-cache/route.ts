@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+    MAX_REMOTE_ASSET_BYTES,
+    readBodyWithLimit,
     readCachedAsset,
+    RemoteFetchError,
     validateRemoteUrl,
     writeCachedAsset,
 } from '../_shared/cdn-cache';
@@ -59,18 +62,18 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-        const blob = await request.blob();
-        if (blob.size === 0 || blob.size > 50 * 1024 * 1024) {
-            return NextResponse.json({ error: '数据为空或超过 50MB 限制' }, { status: 400 });
+        const buffer = await readBodyWithLimit(request, MAX_REMOTE_ASSET_BYTES);
+        if (!buffer.length) {
+            return NextResponse.json({ error: '缓存数据为空' }, { status: 400 });
         }
 
-        const buffer = Buffer.from(await blob.arrayBuffer());
-        const { cacheKey } = await writeCachedAsset(url, buffer, blob.type || 'image/png');
+        const { cacheKey } = await writeCachedAsset(url, buffer, request.headers.get('content-type') || 'image/png');
 
-        console.log(`[cdn-cache] Cached ${blob.size} bytes → ${cacheKey}`);
+        console.log(`[cdn-cache] Cached ${buffer.length} bytes → ${cacheKey}`);
 
-        return NextResponse.json({ cached: true, size: blob.size });
+        return NextResponse.json({ cached: true, size: buffer.length });
     } catch (err: unknown) {
+        if (err instanceof RemoteFetchError) return NextResponse.json({ error: err.message }, { status: err.status });
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[cdn-cache] Write error:', msg);
         return NextResponse.json({ error: msg }, { status: 500 });

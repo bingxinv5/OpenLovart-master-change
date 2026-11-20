@@ -2,7 +2,7 @@ import type { ImageOutputSettings } from '@/lib/geeknow-image';
 import { ChevronDown, Sparkles } from 'lucide-react';
 import { AI_PROVIDER_OPTIONS, type AiProviderId } from '@/lib/ai-providers';
 import { getLocalImageModel } from '@/lib/local-image-models';
-import type { ProjectReferenceImageItem } from '@/lib/project-reference-library';
+import type { ReactNode } from 'react';
 import { GeneratorRecoveryTaskCard, GeneratorSubmitButton } from './generator-panel-sections';
 import {
     IMAGE_MODEL_LABELS,
@@ -13,12 +13,6 @@ import {
     type ImageSize,
 } from './generator-model-options';
 import { ImageGeneratorSettingsPanel } from './ImageGeneratorPanelSettings';
-import { ImageGeneratorResourceLibrary, type ImageResourceLibraryTab } from './ImageGeneratorResourceLibrary';
-import type {
-    FavoriteReferenceImageItem,
-    ImageGenerationHistoryItem,
-    RecentReferenceImageItem,
-} from './image-generation-history';
 
 interface ImageGeneratorFooterControlsProps {
     models: ImageModel[];
@@ -26,7 +20,7 @@ interface ImageGeneratorFooterControlsProps {
     providerId: AiProviderId;
     showModelMenu: boolean;
     showSettingsPanel: boolean;
-    showResourceLibrary: boolean;
+    resourceLibrary: ReactNode;
     showRecoveryPanel: boolean;
     canRecoverTask: boolean;
     recoveryTaskId: string;
@@ -49,16 +43,6 @@ interface ImageGeneratorFooterControlsProps {
     availableImageQualities: ImageQuality[];
     availableAspectRatios: AspectRatio[];
     grokUsesReferenceAspectRatio: boolean;
-    resourceLibraryCount: number;
-    resourceLibraryTab: ImageResourceLibraryTab;
-    projectReferenceImages: ProjectReferenceImageItem[];
-    favoriteReferences: FavoriteReferenceImageItem[];
-    recentHistory: ImageGenerationHistoryItem[];
-    referenceLibrary: RecentReferenceImageItem[];
-    referenceImages: Array<File | string>;
-    maxReferenceImages: number;
-    editingFavoriteId: string | null;
-    favoriteLabelDraft: string;
     onToggleModelMenu: () => void;
     onModelChange: (model: ImageModel) => void;
     onProviderChange: (providerId: AiProviderId) => void;
@@ -67,19 +51,6 @@ interface ImageGeneratorFooterControlsProps {
     onAspectRatioChange: (ratio: AspectRatio) => void;
     onQualityChange: (quality: ImageQuality) => void;
     onGenerateCountChange: (count: GenerateCount) => void;
-    onToggleResourceLibrary: () => void;
-    onResourceLibraryTabChange: (tab: ImageResourceLibraryTab) => void;
-    onFavoriteLabelDraftChange: (value: string) => void;
-    onApplyProjectReference: (item: ProjectReferenceImageItem) => void;
-    onApplyFavoriteReference: (item: FavoriteReferenceImageItem) => void;
-    onStartRenameFavorite: (item: FavoriteReferenceImageItem) => void;
-    onCommitFavoriteRename: (id: string) => void;
-    onDeleteFavorite: (id: string) => void;
-    onApplyHistoryItem: (item: ImageGenerationHistoryItem) => void;
-    onClearHistory: () => void;
-    onApplyReferenceLibraryImage: (image: string) => void;
-    onSaveReferenceFavorite: (value: string, seedLabel?: string) => void;
-    formatHistoryTime: (timestamp: number) => string;
     onToggleRecovery: () => void;
     onTaskIdChange: (value: string) => void;
     onRecover: () => void;
@@ -92,7 +63,7 @@ export function ImageGeneratorFooterControls({
     providerId,
     showModelMenu,
     showSettingsPanel,
-    showResourceLibrary,
+    resourceLibrary,
     showRecoveryPanel,
     canRecoverTask,
     recoveryTaskId,
@@ -115,16 +86,6 @@ export function ImageGeneratorFooterControls({
     availableImageQualities,
     availableAspectRatios,
     grokUsesReferenceAspectRatio,
-    resourceLibraryCount,
-    resourceLibraryTab,
-    projectReferenceImages,
-    favoriteReferences,
-    recentHistory,
-    referenceLibrary,
-    referenceImages,
-    maxReferenceImages,
-    editingFavoriteId,
-    favoriteLabelDraft,
     onToggleModelMenu,
     onModelChange,
     onProviderChange,
@@ -133,37 +94,25 @@ export function ImageGeneratorFooterControls({
     onAspectRatioChange,
     onQualityChange,
     onGenerateCountChange,
-    onToggleResourceLibrary,
-    onResourceLibraryTabChange,
-    onFavoriteLabelDraftChange,
-    onApplyProjectReference,
-    onApplyFavoriteReference,
-    onStartRenameFavorite,
-    onCommitFavoriteRename,
-    onDeleteFavorite,
-    onApplyHistoryItem,
-    onClearHistory,
-    onApplyReferenceLibraryImage,
-    onSaveReferenceFavorite,
-    formatHistoryTime,
     onToggleRecovery,
     onTaskIdChange,
     onRecover,
     onSubmit,
 }: ImageGeneratorFooterControlsProps) {
     return (
-        <div className="relative z-10 rounded-b-[20px] border-t border-slate-100 bg-slate-50/60 px-3 py-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-                <div className="relative" data-popover-menu>
+        <div className="relative z-10 rounded-b-[20px] border-t border-slate-100 bg-slate-50/60 px-3 py-2 max-md:px-2 max-md:py-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-md:gap-1">
+                <div className="relative min-w-0 max-w-full" data-popover-menu>
                     <button
+                        data-testid="image-generator-model-button"
                         onClick={onToggleModelMenu}
-                        className="flex items-center gap-1.5 px-2 py-1 hover:bg-white rounded-lg transition-colors text-xs font-medium text-slate-700 whitespace-nowrap"
+                        className="flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-white"
                     >
                         <div className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-violet-600 to-indigo-700 flex items-center justify-center flex-shrink-0">
                             <Sparkles size={8} className="text-white" />
                         </div>
-                        <span className="max-w-[140px] truncate whitespace-nowrap">{IMAGE_MODEL_LABELS[model]}</span>
-                        <ChevronDown size={11} className="text-slate-400" />
+                        <span className="min-w-0 max-w-[140px] truncate max-md:max-w-[104px]">{IMAGE_MODEL_LABELS[model]}</span>
+                        <ChevronDown size={11} className="shrink-0 text-slate-400" />
                     </button>
                     {showModelMenu && (
                         <div className="absolute bottom-full mb-1 left-0 bg-white/96 backdrop-blur-xl rounded-[14px] shadow-lg border border-slate-200/60 py-1 z-30 min-w-[200px] max-h-[70vh] overflow-y-auto">
@@ -212,33 +161,7 @@ export function ImageGeneratorFooterControls({
                     onGenerateCountChange={onGenerateCountChange}
                 />
 
-                <ImageGeneratorResourceLibrary
-                    isOpen={showResourceLibrary}
-                    resourceLibraryCount={resourceLibraryCount}
-                    activeTab={resourceLibraryTab}
-                    projectReferenceImages={projectReferenceImages}
-                    favoriteReferences={favoriteReferences}
-                    recentHistory={recentHistory}
-                    referenceLibrary={referenceLibrary}
-                    referenceImages={referenceImages}
-                    maxReferenceImages={maxReferenceImages}
-                    editingFavoriteId={editingFavoriteId}
-                    favoriteLabelDraft={favoriteLabelDraft}
-                    isGenerating={isGenerating}
-                    onToggle={onToggleResourceLibrary}
-                    onTabChange={onResourceLibraryTabChange}
-                    onFavoriteLabelDraftChange={onFavoriteLabelDraftChange}
-                    onApplyProjectReference={onApplyProjectReference}
-                    onApplyFavoriteReference={onApplyFavoriteReference}
-                    onStartRenameFavorite={onStartRenameFavorite}
-                    onCommitFavoriteRename={onCommitFavoriteRename}
-                    onDeleteFavorite={onDeleteFavorite}
-                    onApplyHistoryItem={onApplyHistoryItem}
-                    onClearHistory={onClearHistory}
-                    onApplyReferenceLibraryImage={onApplyReferenceLibraryImage}
-                    onSaveReferenceFavorite={onSaveReferenceFavorite}
-                    formatHistoryTime={formatHistoryTime}
-                />
+                {resourceLibrary}
 
                 {canRecoverTask && (
                     <GeneratorRecoveryTaskCard

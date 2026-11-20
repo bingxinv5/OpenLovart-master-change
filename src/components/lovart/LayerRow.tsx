@@ -196,7 +196,7 @@ export function LayerRow({
             <style>{layerRowCss}</style>
             <div
                 data-testid={`layer-drop-before-${element.id}`}
-                className={`${dropBeforeIndentClassName} h-1 rounded-full transition-all ${dropIndicator?.targetId === element.id && dropIndicator.placement === 'before' ? 'bg-blue-400/80' : 'bg-transparent'}`}
+                className={`${dropBeforeIndentClassName} ${draggingId ? 'h-[3px]' : 'h-px'} rounded-full ${dropIndicator?.targetId === element.id && dropIndicator.placement === 'before' ? 'bg-blue-400/80' : 'bg-transparent'}`}
                 onDragOver={(event) => {
                     event.preventDefault();
                     if (!draggingId || draggingId === element.id) return;
@@ -210,32 +210,37 @@ export function LayerRow({
             />
             <div
                 data-testid={`layer-row-${element.id}`}
+                data-selected={selected}
+                data-highlighted={isHighlighted}
                 onDragOver={(event) => onUpdateRowDropIndicator(event, element.id)}
                 onDrop={(event) => {
                     const rect = event.currentTarget.getBoundingClientRect();
                     const placement = getLayerDropPlacement(event.clientY, rect.top, rect.height);
                     onDrop(event, element.id, placement);
                 }}
-                className={`${rowIndentClassName} group relative flex items-center gap-1 rounded-md border px-1 py-1 transition-all duration-200 ${selected ? 'border-blue-200 bg-blue-50/70' : 'border-transparent bg-white/80 hover:border-slate-200 hover:bg-white'} ${isHighlighted ? 'border-amber-300 bg-amber-50/95 shadow-[0_0_0_1px_rgba(251,191,36,0.15)]' : ''} ${hidden ? 'opacity-60' : ''} ${isDragging ? 'opacity-40' : ''}`}
+                className={`${rowIndentClassName} canvas-dock-layer-row group relative flex h-[34px] items-center gap-1 rounded-lg border px-1 ${hidden ? 'opacity-60' : ''} ${isDragging ? 'opacity-40' : ''}`}
             >
                 <div
                     data-testid={`layer-drag-${element.id}`}
                     draggable={!isEditingName}
                     onDragStart={(event) => onDragStart(event, element.id)}
                     onDragEnd={onDragEnd}
-                    className="flex h-7 w-4 shrink-0 cursor-grab items-center justify-center text-slate-300 opacity-0 transition-opacity group-hover:opacity-100 active:cursor-grabbing"
+                    className="flex h-7 w-4 shrink-0 cursor-grab items-center justify-center text-[var(--canvas-text-tertiary)] hover:text-[var(--canvas-text-secondary)] active:cursor-grabbing"
                     title="拖拽排序或跨画板移动图层"
                 >
                     <GripVertical size={12} />
                 </div>
-                <button
-                    type="button"
-                    aria-label={hasChildren ? (expanded ? '收起图层分组' : '展开图层分组') : '图层无子项'}
-                    onClick={() => hasChildren && onToggleExpanded(element.id)}
-                    className={`flex h-6 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition-colors ${hasChildren ? 'hover:text-slate-700' : 'cursor-default opacity-30'}`}
-                >
-                    {hasChildren ? (expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : <span className="h-1.5 w-1.5" />}
-                </button>
+                {hasChildren && (
+                    <button
+                        type="button"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? '收起图层分组' : '展开图层分组'}
+                        onClick={() => onToggleExpanded(element.id)}
+                        className="flex h-6 w-5 shrink-0 items-center justify-center rounded text-[var(--canvas-text-secondary)] hover:bg-[var(--canvas-hover)]"
+                    >
+                        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    </button>
+                )}
 
                 {isEditingName ? (
                     <div
@@ -256,7 +261,7 @@ export function LayerRow({
                     </button>
                 )}
 
-                <div className={`absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-lg bg-white/95 shadow-sm ring-1 ring-slate-100 px-0.5 backdrop-blur-sm transition-opacity ${selected ? 'opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100'}`}>
+                <div className={`absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-lg bg-[var(--canvas-surface-elevated)] px-0.5 backdrop-blur-sm transition-opacity ${selected ? 'opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'}`}>
                     <button
                         type="button"
                         title={hidden ? '显示图层' : '隐藏图层'}
@@ -311,7 +316,7 @@ export function LayerRow({
             </div>
             <div
                 data-testid={`layer-drop-after-${element.id}`}
-                className={`${dropAfterIndentClassName} h-2 rounded-full transition-all ${dropIndicator?.targetId === element.id && dropIndicator.placement === 'after' ? 'bg-violet-400/80' : 'bg-transparent'}`}
+                className={`${dropAfterIndentClassName} ${draggingId ? 'h-[3px]' : 'h-px'} rounded-full ${dropIndicator?.targetId === element.id && dropIndicator.placement === 'after' ? 'bg-violet-400/80' : 'bg-transparent'}`}
                 onDragOver={(event) => {
                     event.preventDefault();
                     if (!draggingId || draggingId === element.id) return;
@@ -324,10 +329,10 @@ export function LayerRow({
                 onDrop={(event) => onDrop(event, element.id, 'after')}
             />
 
-            {element.type === 'frame' && draggingId !== element.id && (
+            {element.type === 'frame' && draggingId && draggingId !== element.id && (
                 <div
                     data-testid={`layer-nest-target-${element.id}`}
-                    className={`${nestTargetIndentClassName} rounded-2xl border border-dashed text-[11px] font-medium transition-all ${draggingId ? 'px-3 py-2' : 'min-h-[8px] px-0 py-0 border-transparent bg-transparent text-transparent'} ${parentDropTarget === element.id ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : draggingId ? 'border-slate-200 bg-slate-50/80 text-slate-500' : ''}`}
+                    className={`${nestTargetIndentClassName} flex h-8 items-center rounded-lg border border-dashed px-2 text-[11px] font-medium ${parentDropTarget === element.id ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50/80 text-slate-500'}`}
                     onDragOver={(event) => {
                         if (!draggingId) return;
                         event.preventDefault();
@@ -340,7 +345,7 @@ export function LayerRow({
                     }}
                     onDrop={(event) => onMoveToParentDrop(event, element.id)}
                 >
-                    拖到这里加入“{getLayerLabel(element)}”
+                    <span className="truncate">拖到这里加入“{getLayerLabel(element)}”</span>
                 </div>
             )}
 
